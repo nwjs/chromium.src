@@ -216,6 +216,8 @@ void FileSelectHelper::FileSelected(const ui::SelectedFileInfo& file,
                         base::FilePath(file.display_name).AsUTF16Unsafe());
     return;
   }
+  if (dialog_mode_ == FileChooserParams::Mode::kUploadFolder)
+    base_dir_ = file.local_path;
 
   std::vector<ui::SelectedFileInfo> files;
   files.push_back(file);
