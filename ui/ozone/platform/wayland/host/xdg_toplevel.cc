@@ -354,6 +354,7 @@ void XdgToplevel::SetIcon(const gfx::ImageSkia& icon) {
     return;
   }
 
+  icon.EnsureRepsForSupportedScales();
   std::vector<std::pair<WaylandShmBuffer, float>> buffers;
   auto* xdg_icon = xdg_toplevel_icon_manager_v1_create_icon(manager);
   for (const auto& rep : icon.image_reps()) {
