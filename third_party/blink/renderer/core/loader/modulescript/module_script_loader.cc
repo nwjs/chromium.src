@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/core/loader/modulescript/module_script_loader.h"
 
+#include <tuple>
+
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/renderer/core/dom/dom_implementation.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
@@ -26,8 +28,49 @@
 #include "third_party/blink/renderer/platform/network/mime/mime_type_registry.h"
 #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
+#include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_function.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
+#include "third_party/blink/renderer/bindings/core/v8/script_value.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+#include "third_party/blink/renderer/platform/bindings/v8_throw_exception.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "v8/include/v8.h"
+#include "third_party/node-nw/src/node_webkit.h"
+
+extern HostImportModuleFn g_host_import_module_fn;
 
 namespace blink {
+
+namespace {
+
+// NW.js: settles the load of an nw-node: URL when Node's import does.
+class NWNodeImportCallback final
+    : public ThenCallable<IDLAny, NWNodeImportCallback> {
+ public:
+  NWNodeImportCallback(ModuleScriptLoader* loader,
+                       const KURL& url,
+                       bool fulfilled)
+      : loader_(loader), url_(url), fulfilled_(fulfilled) {}
+
+  void React(ScriptState* script_state, ScriptValue value) {
+    loader_->NotifyNodeImportFinished(url_, value.V8Value(), fulfilled_);
+  }
+
+  void Trace(Visitor* visitor) const override {
+    visitor->Trace(loader_);
+    ThenCallable<IDLAny, NWNodeImportCallback>::Trace(visitor);
+  }
+
+ private:
+  Member<ModuleScriptLoader> loader_;
+  const KURL url_;
+  const bool fulfilled_;
+};
+
+}  // namespace
 
 ModuleScriptLoader::ModuleScriptLoader(Modulator* modulator,
                                        const ScriptFetchOptions& options,
@@ -153,6 +196,19 @@ void ModuleScriptLoader::FetchInternal(
 
   // <spec step="7">Set moduleMap[(url, moduleType)] to "fetching".</spec>
   AdvanceState(State::kFetching);
+
+  // NW.js: Node modules, see NWNodeImportsEnabled() in modulator_impl_base.cc.
+  // Imported from a task, like a network fetch, not while the module graph
+  // is being walked.
+  if (module_request.Url().ProtocolIs("nw-node")) {
+#if DCHECK_IS_ON()
+    url_ = module_request.Url();
+#endif
+    modulator_->TaskRunner()->PostTask(
+        FROM_HERE, blink::BindOnce(&ModuleScriptLoader::FetchFromNode,
+                                   WrapPersistent(this), module_request.Url()));
+    return;
+  }
 
   // <spec step="8">Let request be a new request whose url is url, ...</spec>
   ResourceRequest resource_request(module_request.Url());
@@ -285,6 +341,81 @@ void ModuleScriptLoader::FetchInternal(
   module_fetcher_->Fetch(fetch_params, module_request.GetExpectedModuleType(),
                          fetch_client_settings_object_fetcher, level, this,
                          module_request.GetModuleImportPhase());
+}
+
+void ModuleScriptLoader::FetchFromNode(const KURL& url) {
+  if (!modulator_->HasValidContext() || !g_host_import_module_fn) {
+    AdvanceState(State::kFinished);
+    return;
+  }
+  ScriptState* script_state = modulator_->GetScriptState();
+  ScriptState::Scope scope(script_state);
+  v8::Isolate* isolate = script_state->GetIsolate();
+  v8::Local<v8::Context> context = script_state->GetContext();
+
+  // nw-node:<specifier>?<referrer>, both escaped.
+  const String& url_string = url.GetString();
+  wtf_size_t start = url_string.find(':') + 1;
+  wtf_size_t query = url_string.find('?', start);
+  String specifier = DecodeUrlEscapeSequences(
+      url_string.substr(start, query == kNotFound ? String::npos
+                                                     : query - start),
+      DecodeUrlMode::kUtf8OrIsomorphic);
+  String referrer =
+      query == kNotFound
+          ? String()
+          : DecodeUrlEscapeSequences(url_string.substr(query + 1),
+                                     DecodeUrlMode::kUtf8OrIsomorphic);
+
+  v8::TryCatch try_catch(isolate);
+  v8::MaybeLocal<v8::Promise> maybe_promise;
+  // No host-defined options or import attributes: Node's default loader.
+  v8::Local<v8::PrimitiveArray> none = v8::PrimitiveArray::New(isolate, 0);
+  g_host_import_module_fn(context, none, V8String(isolate, referrer),
+                          V8String(isolate, specifier),
+                          v8::ModuleImportPhase::kEvaluation,
+                          none.As<v8::FixedArray>(), &maybe_promise);
+  v8::Local<v8::Promise> promise;
+  if (!maybe_promise.ToLocal(&promise)) {
+    NotifyNodeImportFinished(
+        url,
+        try_catch.HasCaught()
+            ? try_catch.Exception()
+            : V8ThrowException::CreateTypeError(
+                  isolate, StrCat({"Node couldn't import \"", specifier,
+                                   "\"."})),
+        /*fulfilled=*/false);
+    return;
+  }
+  std::ignore = ScriptPromise<IDLAny>::FromV8Promise(isolate, promise).Then(
+      script_state,
+      MakeGarbageCollected<NWNodeImportCallback>(this, url,
+                                                 /*fulfilled=*/true),
+      MakeGarbageCollected<NWNodeImportCallback>(this, url,
+                                                 /*fulfilled=*/false));
+}
+
+void ModuleScriptLoader::NotifyNodeImportFinished(const KURL& url,
+                                                  v8::Local<v8::Value> result,
+                                                  bool fulfilled) {
+  if (state_ != State::kFetching) {
+    return;
+  }
+  if (!modulator_->HasValidContext()) {
+    AdvanceState(State::kFinished);
+    return;
+  }
+  ScriptState::Scope scope(modulator_->GetScriptState());
+  if (fulfilled && result->IsObject()) {
+    module_script_ =
+        ValueWrapperSyntheticModuleScript::CreateWithNamespaceExports(
+            result.As<v8::Object>(), modulator_, url, options_);
+  } else {
+    // The importing module fails with Node's error, e.g. a missing package.
+    module_script_ = ValueWrapperSyntheticModuleScript::CreateWithError(
+        modulator_, url, NullUrl(), options_, result);
+  }
+  AdvanceState(State::kFinished);
 }
 
 // <specdef href="https://html.spec.whatwg.org/C/#fetch-a-single-module-script">
