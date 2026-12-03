@@ -42,6 +42,15 @@ class CORE_EXPORT ValueWrapperSyntheticModuleScript final
       const ScriptFetchOptions& fetch_options,
       const TextPosition& start_position = TextPosition::MinimumPosition());
 
+  // NW.js: a module that exports what a Node module namespace exports, for
+  // static imports of Node modules (nwjs/nw.js#8333). Its bindings are copied
+  // when it's evaluated, so they don't follow later changes in the Node module.
+  static ValueWrapperSyntheticModuleScript* CreateWithNamespaceExports(
+      v8::Local<v8::Object> module_namespace,
+      Modulator* settings_object,
+      const KURL& source_url,
+      const ScriptFetchOptions& fetch_options);
+
   static ValueWrapperSyntheticModuleScript* CreateWithError(
       Modulator* settings_object,
       const KURL& source_url,
@@ -72,6 +81,11 @@ class CORE_EXPORT ValueWrapperSyntheticModuleScript final
   // set up the exported values, by using SetSyntheticModuleExport. They must
   // not modify [[ExportNames]]. They may return an abrupt completion.
   static v8::MaybeLocal<v8::Promise> EvaluationSteps(
+      v8::Local<v8::Context> context,
+      v8::Local<v8::Module> module);
+
+  // [[EvaluationSteps]] of CreateWithNamespaceExports() modules.
+  static v8::MaybeLocal<v8::Promise> NamespaceEvaluationSteps(
       v8::Local<v8::Context> context,
       v8::Local<v8::Module> module);
 };

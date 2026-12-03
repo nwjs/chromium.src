@@ -69,6 +69,12 @@ class CORE_EXPORT ModuleScriptLoader final
       const KURL& source_url,
       const KURL& base_url);
 
+  // NW.js: called when Node's import of an nw-node: URL settles, with the
+  // module namespace or the error (nwjs/nw.js#8333).
+  void NotifyNodeImportFinished(const KURL& url,
+                                v8::Local<v8::Value> result,
+                                bool fulfilled);
+
   bool IsInitialState() const { return state_ == State::kInitial; }
   bool HasFinished() const { return state_ == State::kFinished; }
 
@@ -81,6 +87,9 @@ class CORE_EXPORT ModuleScriptLoader final
                      ResourceFetcher* fetch_client_settings_object_fetcher,
                      ModuleGraphLevel,
                      ModuleScriptCustomFetchType);
+
+  // NW.js: loads an nw-node:<specifier>?<referrer> URL with Node's ESM loader.
+  void FetchFromNode(const KURL& url);
 
   void AdvanceState(
       State new_state,

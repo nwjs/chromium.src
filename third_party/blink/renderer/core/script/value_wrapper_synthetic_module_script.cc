@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/script/value_wrapper_synthetic_module_script.h"
 
 #include <array>
+#include <span>
 #include <vector>
 
 #include "third_party/blink/public/common/features.h"
@@ -157,6 +158,55 @@ ValueWrapperSyntheticModuleScript::CreateWithDefaultExport(
   return value_wrapper_module_script;
 }
 
+namespace {
+
+// A module namespace's export names are its own string keys.
+v8::MaybeLocal<v8::Array> NamespaceExportNames(
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Object> module_namespace) {
+  return module_namespace->GetOwnPropertyNames(
+      context,
+      static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS),
+      v8::KeyConversionMode::kConvertToString);
+}
+
+}  // namespace
+
+ValueWrapperSyntheticModuleScript*
+ValueWrapperSyntheticModuleScript::CreateWithNamespaceExports(
+    v8::Local<v8::Object> module_namespace,
+    Modulator* settings_object,
+    const KURL& source_url,
+    const ScriptFetchOptions& fetch_options) {
+  ScriptState* script_state = settings_object->GetScriptState();
+  v8::Isolate* isolate = script_state->GetIsolate();
+  v8::Local<v8::Context> context = script_state->GetContext();
+  v8::TryCatch try_catch(isolate);
+  v8::Local<v8::Array> names;
+  if (!NamespaceExportNames(context, module_namespace).ToLocal(&names)) {
+    return CreateWithError(settings_object, source_url, NullUrl(),
+                           fetch_options, try_catch.Exception());
+  }
+  v8::LocalVector<v8::String> export_names(isolate);
+  for (uint32_t i = 0; i < names->Length(); ++i) {
+    v8::Local<v8::Value> name;
+    if (!names->Get(context, i).ToLocal(&name) || !name->IsString()) {
+      return CreateWithError(settings_object, source_url, NullUrl(),
+                             fetch_options, try_catch.Exception());
+    }
+    export_names.push_back(name.As<v8::String>());
+  }
+  v8::Local<v8::Module> v8_synthetic_module = v8::Module::CreateSyntheticModule(
+      isolate, V8String(isolate, source_url.GetString()),
+      std::span<const v8::Local<v8::String>>(export_names.data(),
+                                             export_names.size()),
+      ValueWrapperSyntheticModuleScript::NamespaceEvaluationSteps,
+      module_namespace);
+  return MakeGarbageCollected<ValueWrapperSyntheticModuleScript>(
+      settings_object, v8_synthetic_module, source_url, NullUrl(),
+      fetch_options, TextPosition::MinimumPosition());
+}
+
 ValueWrapperSyntheticModuleScript*
 ValueWrapperSyntheticModuleScript::CreateWithError(
     Modulator* settings_object,
@@ -216,6 +266,41 @@ v8::MaybeLocal<v8::Promise> ValueWrapperSyntheticModuleScript::EvaluationSteps(
       LOG(FATAL) << "Cannot recover from failure to create a new "
                     "v8::Promise::Resolver object (OOM?)";
     }
+    return v8::MaybeLocal<v8::Promise>();
+  }
+  promise_resolver->Resolve(context, v8::Undefined(isolate)).ToChecked();
+  return promise_resolver->GetPromise();
+}
+
+// Copies every export of the Node module namespace that
+// CreateWithNamespaceExports() wrapped.
+v8::MaybeLocal<v8::Promise>
+ValueWrapperSyntheticModuleScript::NamespaceEvaluationSteps(
+    v8::Local<v8::Context> context,
+    v8::Local<v8::Module> module) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  ScriptState* script_state = ScriptState::From(isolate, context);
+  V8DoNotRunMicrotasksScope microtasks_scope(script_state);
+  v8::Local<v8::Object> module_namespace =
+      module->GetSyntheticModuleHostDefinedOptions()
+          .As<v8::Value>()
+          .As<v8::Object>();
+  v8::Local<v8::Array> names;
+  if (!NamespaceExportNames(context, module_namespace).ToLocal(&names)) {
+    return v8::MaybeLocal<v8::Promise>();
+  }
+  for (uint32_t i = 0; i < names->Length(); ++i) {
+    v8::Local<v8::Value> name;
+    v8::Local<v8::Value> value;
+    if (!names->Get(context, i).ToLocal(&name) ||
+        !module_namespace->Get(context, name).ToLocal(&value) ||
+        module->SetSyntheticModuleExport(isolate, name.As<v8::String>(), value)
+            .IsNothing()) {
+      return v8::MaybeLocal<v8::Promise>();
+    }
+  }
+  v8::Local<v8::Promise::Resolver> promise_resolver;
+  if (!v8::Promise::Resolver::New(context).ToLocal(&promise_resolver)) {
     return v8::MaybeLocal<v8::Promise>();
   }
   promise_resolver->Resolve(context, v8::Undefined(isolate)).ToChecked();

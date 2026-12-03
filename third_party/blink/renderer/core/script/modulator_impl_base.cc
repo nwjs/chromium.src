@@ -29,8 +29,58 @@
 #include "third_party/blink/renderer/platform/loader/integrity_report.h"
 #include "third_party/blink/renderer/platform/loader/subresource_integrity.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/weborigin/kurl.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "v8/include/v8.h"
+#include "third_party/node-nw/src/node_webkit.h"
+
+extern IsNodeInitializedFn g_is_node_initialized_fn;
+extern GetNodeContextFn g_get_node_context_fn;
+extern GetCurrentEnvironmentFn g_get_current_env_fn;
 
 namespace blink {
+
+namespace {
+
+// NW.js: with NWESM and NWChainImportNode (or NWChainImportDom), static
+// imports in pages with Node resolve Node modules too (nwjs/nw.js#8333).
+// Bare specifiers the import map doesn't map ("fs", "pkg") and node: URLs
+// become nw-node:<specifier>?<referrer> URLs, which ModuleScriptLoader loads
+// through Node's ESM loader.
+bool NWNodeImportsEnabled(ScriptState* script_state) {
+  if (!base::FeatureList::IsEnabled(features::kNWESM) ||
+      !(base::FeatureList::IsEnabled(features::kNWChainImportNode) ||
+        base::FeatureList::IsEnabled(features::kNWChainImportDom))) {
+    return false;
+  }
+  if (!g_is_node_initialized_fn || !g_is_node_initialized_fn() ||
+      !script_state->ContextIsValid()) {
+    return false;
+  }
+  v8::HandleScope handle_scope(script_state->GetIsolate());
+  v8::Local<v8::Context> context = script_state->GetContext();
+  // A mixed context is a Node context itself.
+  if (g_get_current_env_fn && g_get_current_env_fn(context)) {
+    return true;
+  }
+  // Otherwise NW.js gives pages with Node the Node context's security token
+  // (nw::ContextCreationHook); pages without Node keep their own.
+  if (!g_get_node_context_fn) {
+    return false;
+  }
+  v8::Local<v8::Context> node_context;
+  g_get_node_context_fn(&node_context);
+  return !node_context.IsEmpty() &&
+         context->GetSecurityToken()->StrictEquals(
+             node_context->GetSecurityToken());
+}
+
+KURL NWNodeModuleURL(const String& specifier, const KURL& base_url) {
+  return KURL(StrCat({"nw-node:", EncodeWithUrlEscapeSequences(specifier),
+                      "?", EncodeWithUrlEscapeSequences(base_url.GetString())}));
+}
+
+}  // namespace
 
 ExecutionContext* ModulatorImplBase::GetExecutionContext() const {
   return ExecutionContext::From(script_state_);
@@ -167,6 +217,10 @@ KURL ModulatorImplBase::ResolveModuleSpecifier(const String& specifier,
         NOTREACHED();
 
       case ParsedSpecifier::Type::kBare:
+        if (NWNodeImportsEnabled(script_state_.Get())) {
+          result = NWNodeModuleURL(specifier, base_url);
+          break;
+        }
         // Reject bare specifiers as specced by the pre-ImportMap spec.
         if (failure_reason) {
           *failure_reason =
@@ -177,6 +231,10 @@ KURL ModulatorImplBase::ResolveModuleSpecifier(const String& specifier,
 
       case ParsedSpecifier::Type::kURL:
         result = parsed_specifier.GetUrl();
+        if (result->ProtocolIs("node") &&
+            NWNodeImportsEnabled(script_state_.Get())) {
+          result = NWNodeModuleURL(specifier, base_url);
+        }
     }
   }
   // Step 13. If result is not null, then:
