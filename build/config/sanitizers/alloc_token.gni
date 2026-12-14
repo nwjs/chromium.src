@@ -36,11 +36,11 @@ if (!toolchain_allows_use_partition_alloc_as_malloc ||
   use_alloc_token = false
 }
 
-# NW.js disables PartitionAlloc-Everywhere on Linux (see
+# NW.js disables PartitionAlloc-Everywhere (see
 # //build_overrides/partition_alloc.gni) because basic features such as the
-# builtin nw app do not work with it. Without PA-E the allocator shim does not
-# provide the __alloc_token_* entry points the instrumentation calls, so
-# AllocToken has to be off as well.
-if (!is_win) {
-  use_alloc_token = false
-}
+# builtin nw app do not work with it, and the Windows builders additionally
+# pass use_allocator_shim=false use_partition_alloc_as_malloc=false. Without
+# PA-E the allocator shim does not provide the __alloc_token_* entry points
+# the instrumentation calls, so AllocToken has to be off as well on every
+# platform (upstream enabled it by default in M159).
+use_alloc_token = false
