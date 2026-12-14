@@ -21,7 +21,11 @@ source_set("omnibox") {
     "omnibox_placeholder_util.h",
     "omnibox_popup_aim_presenter.h",
     "omnibox_popup_closer.h",
+    "omnibox_popup_content_config.h",
+    "omnibox_popup_content_delegate.h",
     "omnibox_popup_full_presenter.h",
+    "omnibox_popup_host.h",
+    "omnibox_popup_location_bar_host.h",
     "omnibox_popup_presenter.h",
     "omnibox_popup_presenter_base.h",
     "omnibox_popup_presenter_delegate.h",
@@ -32,6 +36,9 @@ source_set("omnibox") {
     "omnibox_popup_view_webui.h",
     "omnibox_popup_webui_base_content.h",
     "omnibox_popup_webui_content.h",
+    "omnibox_popup_webui_pool.h",
+    "omnibox_popup_webui_pool_client.h",
+    "omnibox_popup_webui_pool_factory.h",
     "omnibox_result_view.h",
     "omnibox_row_grouped_view.h",
     "omnibox_row_view.h",
@@ -51,6 +58,7 @@ source_set("omnibox") {
     "//chrome/browser/ui:view_ids",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/color:color_headers",
+    "//chrome/browser/ui/immersive:immersive_mode_controller",
     "//chrome/browser/ui/location_bar",
     "//chrome/browser/ui/omnibox",
     "//chrome/browser/ui/tabs:tab_strip",
@@ -100,7 +108,9 @@ source_set("impl") {
     "omnibox_placeholder_util.cc",
     "omnibox_popup_aim_presenter.cc",
     "omnibox_popup_closer.cc",
+    "omnibox_popup_content_config.cc",
     "omnibox_popup_full_presenter.cc",
+    "omnibox_popup_location_bar_host.cc",
     "omnibox_popup_presenter.cc",
     "omnibox_popup_presenter_base.cc",
     "omnibox_popup_tab_selection_listener.cc",
@@ -110,6 +120,9 @@ source_set("impl") {
     "omnibox_popup_view_webui.cc",
     "omnibox_popup_webui_base_content.cc",
     "omnibox_popup_webui_content.cc",
+    "omnibox_popup_webui_pool.cc",
+    "omnibox_popup_webui_pool_client.cc",
+    "omnibox_popup_webui_pool_factory.cc",
     "omnibox_result_view.cc",
     "omnibox_row_grouped_view.cc",
     "omnibox_row_view.cc",
@@ -161,6 +174,7 @@ source_set("impl") {
     "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/browser/ui/webui/searchbox",
     "//chrome/browser/ui/webui/top_chrome",
+    "//chrome/browser/ui/webui/webui_toolbar",
     "//chrome/browser/user_education",
     "//chrome/common:buildflags",
     "//components/input",
@@ -185,6 +199,10 @@ source_set("impl") {
     "//ui/strings:ui_strings_grit",
   ]
 
+  if (is_chromeos) {
+    deps += [ "//ash" ]
+  }
+
   if (is_mac) {
     deps += [ ":native_widget_mac" ]
   }
@@ -203,6 +221,19 @@ if (is_mac) {
       "//ui/views",
     ]
   }
+
+  source_set("native_widget_mac_test_util") {
+    testonly = true
+    sources = [
+      "omnibox_popup_native_widget_mac_test_util.h",
+      "omnibox_popup_native_widget_mac_test_util.mm",
+    ]
+    deps = [
+      "//base",
+      "//components/remote_cocoa/app_shim",
+      "//ui/views",
+    ]
+  }
 }
 
 source_set("unit_tests") {
@@ -214,6 +245,9 @@ source_set("unit_tests") {
     "omnibox_match_cell_view_unittest.cc",
     "omnibox_popup_full_presenter_unittest.cc",
     "omnibox_popup_presenter_base_unittest.cc",
+    "omnibox_popup_view_full_webui_unittest.cc",
+    "omnibox_popup_webui_base_content_unittest.cc",
+    "omnibox_popup_webui_pool_unittest.cc",
     "omnibox_result_view_unittest.cc",
     "omnibox_view_views_unittest.cc",
     "webui_readonly_omnibox_unittest.cc",
@@ -228,8 +262,10 @@ source_set("unit_tests") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/browser_window/test:test_support",
     "//chrome/browser/ui/omnibox",
+    "//chrome/browser/ui/omnibox:test_support",
     "//chrome/browser/ui/views:bubble_anchor_util_views",
     "//chrome/browser/ui/views:layout_provider",
+    "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/views",
@@ -241,6 +277,7 @@ source_set("unit_tests") {
     "//testing/gmock",
     "//testing/gtest",
     "//ui/base/clipboard:clipboard_test_support",
+    "//ui/compositor:test_support",
     "//ui/display:test_support",
   ]
 
@@ -248,6 +285,7 @@ source_set("unit_tests") {
     sources += [ "omnibox_popup_native_widget_mac_unittest.mm" ]
     deps += [
       ":native_widget_mac",
+      ":native_widget_mac_test_util",
       "//base",
       "//ui/gfx/geometry",
       "//ui/views",
@@ -300,8 +338,13 @@ source_set("browser_tests") {
 
   sources = [
     "omnibox_aim_popup_browsertest.cc",
+    "omnibox_aim_popup_share_across_windows_browsertest.cc",
     "omnibox_full_popup_webui_content_browsertest.cc",
+    "omnibox_popup_location_bar_host_browsertest.cc",
+    "omnibox_popup_presenter_move_browsertest.cc",
     "omnibox_popup_resource_budget_browsertest.cc",
+    "omnibox_popup_share_across_windows_browsertest.cc",
+    "omnibox_popup_ui_move_browsertest.cc",
     "omnibox_popup_view_browser_view_browsertest.cc",
     "omnibox_popup_view_views_browsertest.cc",
     "omnibox_row_grouped_view_browsertest.cc",
@@ -330,16 +373,19 @@ source_set("browser_tests") {
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/location_bar",
     "//chrome/browser/ui/views/toolbar",
+    "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/common",
     "//chrome/common:chrome_features",
     "//chrome/test:test_support",
-    "//chrome/test:test_support_ui",
     "//chrome/test/base:test_switches",
     "//chrome/test/interaction",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
+    "//components/contextual_search:public",
     "//components/keyed_service/content",
     "//components/omnibox/browser",
+    "//components/omnibox/common:features",
     "//components/permissions",
     "//components/permissions:test_support",
     "//components/strings:components_strings",
@@ -351,6 +397,7 @@ source_set("browser_tests") {
     "//testing/gtest",
     "//third_party/metrics_proto",
     "//ui/compositor",
+    "//ui/compositor:test_support",
     "//ui/events:test_support",
     "//ui/shell_dialogs:test_support",
     "//ui/views",
@@ -369,6 +416,8 @@ if (!is_chromeos_device) {
 
     sources = [
       "inline_location_signaling_interactive_uitest.cc",
+      "omnibox_aim_popup_interactive_uitest.cc",
+      "omnibox_popup_location_bar_host_interactive_uitest.cc",
       "omnibox_popup_view_views_interactive_uitest.cc",
       "omnibox_popup_view_webui_interactive_uitest.cc",
       "omnibox_view_views_interactive_uitest.cc",
@@ -384,6 +433,7 @@ if (!is_chromeos_device) {
       "//chrome/browser/external_protocol",
       "//chrome/browser/omnibox",
       "//chrome/browser/permissions/system",
+      "//chrome/browser/profiles:profile",
       "//chrome/browser/search_engines",
       "//chrome/browser/send_tab_to_self",
       "//chrome/browser/sync",
@@ -395,28 +445,32 @@ if (!is_chromeos_device) {
       "//chrome/browser/ui/location_bar",
       "//chrome/browser/ui/omnibox",
       "//chrome/browser/ui/permission_bubble",
+      "//chrome/browser/ui/tabs/organizer",
       "//chrome/browser/ui/views/accessibility:dump_accessibility_events_views_browsertest_base",
       "//chrome/browser/ui/views/frame",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/location_bar",
       "//chrome/browser/ui/views/toolbar",
+      "//chrome/browser/ui/views/toolbar:test_support",
       "//chrome/browser/ui/webui/omnibox_popup",
       "//chrome/browser/ui/webui/searchbox",
       "//chrome/common:chrome_features",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
       "//chrome/test/base:browser_test_waiters",
       "//chrome/test/interaction",
       "//components/content_settings/core/browser",
       "//components/content_settings/core/common",
+      "//components/keyed_service/content",
       "//components/omnibox/browser",
       "//components/permissions",
+      "//components/permissions:test_support",
       "//components/prefs",
       "//components/search_engines",
       "//components/send_tab_to_self",
       "//components/send_tab_to_self:test_support",
       "//content/public/browser",
       "//content/test:test_support",
+      "//services/network/public/cpp",
       "//testing/gmock",
       "//testing/gtest",
       "//ui/events:test_support",

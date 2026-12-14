@@ -52,6 +52,7 @@
 #import "components/policy/core/browser/url_list/url_scheme_list_policy_handler.h"
 #import "components/policy/core/common/policy_pref_names.h"
 #import "components/policy/policy_constants.h"
+#import "components/proxy_config/proxy_config_pref_names.h"
 #import "components/safe_browsing/core/common/safe_browsing_policy_handler.h"
 #import "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #import "components/search_engines/enterprise/default_search_policy_handler.h"
@@ -92,6 +93,9 @@ constexpr auto kSimplePolicyMap = std::to_array<PolicyToPreferenceMapEntry>({
   { policy::key::kChromeVariations,
     variations::prefs::kVariationsRestrictionsByPolicy,
     base::Value::Type::INTEGER },
+  { policy::key::kVariationsRestrictParameter,
+    variations::prefs::kVariationsRestrictParameter,
+    base::Value::Type::STRING },
   { policy::key::kCredentialProviderPromoEnabled,
     prefs::kIosCredentialProviderPromoPolicyEnabled,
     base::Value::Type::BOOLEAN },
@@ -197,6 +201,9 @@ constexpr auto kSimplePolicyMap = std::to_array<PolicyToPreferenceMapEntry>({
   { policy::key::kGenAiDefaultSettings,
     prefs::kGenAiEnabledByPolicy,
     base::Value::Type::INTEGER },
+  { policy::key::kChromeSuggestionsSettings,
+    optimization_guide::prefs::kChromeSuggestionsSettings,
+    base::Value::Type::INTEGER },
   { policy::key::kNTPCustomBackgroundEnabled,
     prefs::kNTPCustomBackgroundEnabledByPolicy,
     base::Value::Type::BOOLEAN },
@@ -208,6 +215,12 @@ constexpr auto kSimplePolicyMap = std::to_array<PolicyToPreferenceMapEntry>({
     base::Value::Type::INTEGER },
   { policy::key::kIsolatedModeSettings,
     enterprise_isolated_mode::kEnterpriseIsolatedModeSettings,
+    base::Value::Type::INTEGER },
+  { policy::key::kEnableProxyOverrideRulesForAllUsers,
+    proxy_config::prefs::kEnableProxyOverrideRulesForAllUsers,
+    base::Value::Type::INTEGER },
+  { policy::key::kSafeSitesFilterBehavior,
+    policy::policy_prefs::kSafeSitesFilterBehavior,
     base::Value::Type::INTEGER },
 });
 // clang-format on

@@ -4,6 +4,7 @@
 
 #include "chrome/browser/glic/selection/explain_suggestion.h"
 
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -32,16 +33,26 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
 
 namespace glic {
 
+namespace {
+
+content::RenderFrameHost* GetOverlayMainFrame(tabs::TabInterface& tab) {
+  auto* controller =
+      SelectionOverlayController::FromTabWebContents(tab.GetContents());
+  return controller ? controller->GetOverlayMainFrame() : nullptr;
+}
+
+}  // namespace
+
 ExplainSuggestion::ExplainSuggestion(
     tabs::TabInterface& tab,
     optimization_guide::proto::QuickAnswersRequest request)
-    : tab_(tab), request_(std::move(request)) {
+    : tab_(tab), request_(std::move(request)), fre_(tab) {
   // Unretained is safe: `this` owns the binder.
   SetInterface<selection::ExplainFulfillment>(
       base::BindRepeating(&ExplainSuggestion::Bind, base::Unretained(this)));
@@ -66,6 +77,14 @@ void ExplainSuggestion::OnSuggestionExecuted() {}
       ::selection::mojom::InlineFulfillment::New("explain_fulfillment.js"));
 }
 
+void ExplainSuggestion::RequestConsent(RequestConsentCallback callback) {
+  if (ExplainSuggestionFre::IsAccepted(tab_->GetProfile())) {
+    std::move(callback).Run(true);
+    return;
+  }
+  fre_.Show(std::move(callback));
+}
+
 void ExplainSuggestion::GetExplanation(GetExplanationCallback callback) {
   weak_ptr_factory_.InvalidateWeakPtrs();
   if (pending_callback_) {
@@ -73,8 +92,10 @@ void ExplainSuggestion::GetExplanation(GetExplanationCallback callback) {
         .Run(l10n_util::GetStringUTF8(IDS_GLIC_ERROR_NOTICE));
   }
 
+  // The card asks for consent first; this keeps a misbehaving overlay from
+  // sending the selection to the model without it.
   Profile* profile = tab_->GetProfile();
-  if (!profile) {
+  if (!ExplainSuggestionFre::IsAccepted(profile)) {
     std::move(callback).Run(l10n_util::GetStringUTF8(IDS_GLIC_ERROR_NOTICE));
     return;
   }
@@ -95,10 +116,7 @@ void ExplainSuggestion::GetExplanation(GetExplanationCallback callback) {
 }
 
 void ExplainSuggestion::OpenTabForSearch(const std::string& query) {
-  auto* controller =
-      SelectionOverlayController::FromTabWebContents(tab_->GetContents());
-  content::RenderFrameHost* initiator =
-      controller ? controller->GetOverlayMainFrame() : nullptr;
+  content::RenderFrameHost* initiator = GetOverlayMainFrame(*tab_);
   if (!initiator) {
     return;
   }
@@ -117,10 +135,11 @@ void ExplainSuggestion::OpenTabForSearch(const std::string& query) {
   if (!initiator->ConsumeTransientUserActivation()) {
     return;
   }
-  content::OpenURLParams params(url, content::Referrer(),
-                                WindowOpenDisposition::kNewForegroundTab,
-                                ui::PAGE_TRANSITION_LINK,
-                                /*is_renderer_initiated=*/true);
+  content::OpenURLParams params(
+      url, content::Referrer(),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui::PAGE_TRANSITION_LINK,
+      /*is_renderer_initiated=*/true);
   params.user_gesture = true;
   // The overlay is in its own WebContents, so it's the initiator but not the
   // `source_*` frame, which must be in `tab_`'s WebContents.
@@ -131,13 +150,19 @@ void ExplainSuggestion::OpenTabForSearch(const std::string& query) {
 }
 
 void ExplainSuggestion::AskGemini() {
+  // Grab a weak pointer to `tab_` before `Invoke()`, which may synchronously
+  // close the overlay and destroy `this`.
+  base::WeakPtr<tabs::TabInterface> tab = tab_->GetWeakPtr();
   GlicKeyedService* service = GlicKeyedService::Get(tab_->GetProfile());
   CHECK(service);
   // TODO(liuwilliam): Add the text.
   service->Invoke(GlicInvokeOptions(
       Target(*tab_), mojom::InvocationSource::kTextSelectionWidget));
+  if (!tab) {
+    return;
+  }
   if (auto* controller =
-          SelectionOverlayController::FromTabWebContents(tab_->GetContents())) {
+          SelectionOverlayController::FromTabWebContents(tab->GetContents())) {
     // Closing the overlay may destroy `this`.
     controller->Close();
   }
@@ -149,6 +174,7 @@ void ExplainSuggestion::Bind(
   weak_ptr_factory_.InvalidateWeakPtrs();
   receiver_.reset();
   pending_callback_.Reset();
+  fre_.Close();
   receiver_.Bind(std::move(receiver));
 }
 

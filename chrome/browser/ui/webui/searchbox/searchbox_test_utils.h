@@ -21,7 +21,7 @@
 #include "realbox_handler.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/gfx/geometry/size.h"
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -87,7 +87,7 @@ class MockSearchboxPage : public searchbox::mojom::Page {
               StepSelection,
               (searchbox::mojom::SelectionDirection,
                searchbox::mojom::SelectionStep));
-  MOCK_METHOD(void, OpenCurrentSelection, (WindowOpenDisposition));
+  MOCK_METHOD(void, OpenCurrentSelection, (ui::mojom::WindowOpenDisposition));
   MOCK_METHOD(void, SetAimButtonVisible, (bool visible));
   MOCK_METHOD(void,
               SetAimButtonConfig,
@@ -167,6 +167,7 @@ class MockOmniboxPopupPage : public omnibox_popup::mojom::Page {
               SetInputState,
               (omnibox_popup::mojom::OmniboxInputStatePtr state),
               (override));
+  MOCK_METHOD(void, SetPrefersUrlInput, (bool prefers_url_input), (override));
   MOCK_METHOD(
       void,
       SetFocus,
@@ -174,7 +175,12 @@ class MockOmniboxPopupPage : public omnibox_popup::mojom::Page {
       (override));
   MOCK_METHOD(void, ClearAutocompleteMatches, (), (override));
   MOCK_METHOD(void, ClearPopup, (ClearPopupCallback callback), (override));
-  MOCK_METHOD(void, SetDefaultSearchProvider, (const std::string&), (override));
+  MOCK_METHOD(void,
+              SetDefaultSearchProvider,
+              (const std::string& default_icon_path,
+               omnibox_popup::mojom::PlaceholderType placeholder_type,
+               const std::string& search_engine_name),
+              (override));
   MOCK_METHOD(void,
               FocusSearchWithDefaultSearchEngineKeywordMode,
               (),

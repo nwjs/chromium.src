@@ -298,15 +298,6 @@ extern const char kDefaultBrowserPromoTriggerCriteriaConditionsMet[];
 // sample model info.
 extern const char kIOSContextualPanelSampleModelEntrypointUsed[];
 
-// The user has tapped the contextual panel entrypoint when it was branded with
-// price insights infoblock.
-extern const char kIOSContextualPanelPriceInsightsEntrypointUsed[];
-
-// The user has explicitly dismissed the Price Insights branded Contextual Panel
-// entrypoint in-product help.
-extern const char
-    kIOSContextualPanelPriceInsightsEntrypointExplicitlyDismissed[];
-
 // The user has tapped the Home customization menu's entrypoint.
 extern const char kHomeCustomizationMenuUsed[];
 
@@ -349,12 +340,6 @@ extern const char kIOSScrolledOnFeed[];
 
 // The user has taken action on the feed.
 extern const char kIOSActionOnFeed[];
-
-// The Welcome Back promo was triggered.
-extern const char kIOSWelcomeBackPromoTrigger[];
-
-// The Welcome Back promo was used.
-extern const char kIOSWelcomeBackPromoUsed[];
 
 // The BWG promo was triggered.
 extern const char kIOSBWGPromoTrigger[];
@@ -438,9 +423,10 @@ extern const char kIOSGeminiLiveIPHTriggered[];
 // Event fired when the user taps the "What can Gemini do" suggestion chip.
 extern const char kIOSGeminiWhatCanGeminiDoTapped[];
 
-// Event fired when the "What can Gemini do" suggestion chip is shown to the
-// user. This is different from WhatCanGeminiDoTapped because it can be
-// triggered without the user tapping the chip.
+// Event fired once per Gemini session in which the "What can Gemini do"
+// suggestion chip was shown to the user, when that session ends. This is
+// different from WhatCanGeminiDoTapped because it can be triggered without the
+// user tapping the chip.
 extern const char kIOSGeminiWhatCanGeminiDoTriggered[];
 
 // Event fired when the user pins a site to the most visited tile.

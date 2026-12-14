@@ -10,9 +10,9 @@
 #include "base/check.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/content_settings/content_setting_image_model.h"
+#include "chrome/browser/ui/content_settings/content_setting_image_model_states.h"
 #include "chrome/browser/ui/content_settings/content_setting_image_view_delegate.h"
 #include "chrome/browser/ui/location_bar/location_bar.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/views/content_setting_bubble_contents.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_specification.h"
 #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
@@ -22,11 +22,11 @@
 #include "chrome/browser/ui/views/permissions/chip/permission_prompt_chip_model.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
-#include "components/dom_distiller/core/url_constants.h"
 #include "components/permissions/permission_indicators_tab_data.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/permission_uma_util.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/web_distiller/core/url_constants.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
@@ -353,23 +353,39 @@ bool PermissionDashboardController::Update(
 
   UpdateIndicatorsVisibilityFlags(location_bar_);
 
-  // Set the tooltip regardless of the `ShouldNotifyAccessibility`. The tooltip
-  // can be changed independently of the A11Y announcements.
+  // Set the tooltip and accessible name regardless of
+  // `ShouldNotifyAccessibility()` so task or tab switches on shared WebUI chips
+  // always reflect the active `WebContents`'s indicator rather than retaining a
+  // previous page's label or falling back to a generic short title (e.g. "Not
+  // allowed").
   indicator_chip->SetTooltipText(indicator_model->get_tooltip());
-
-  if (indicator_model->ShouldNotifyAccessibility(
-          location_bar_->GetWebContents())) {
-    std::u16string name = l10n_util::GetStringUTF16(
-        indicator_model->AccessibilityAnnouncementStringId());
+  const std::u16string name =
+      indicator_model->AccessibilityAnnouncementStringId()
+          ? l10n_util::GetStringUTF16(
+                indicator_model->AccessibilityAnnouncementStringId())
+          : std::u16string();
+  if (!name.empty()) {
     indicator_chip->SetAccessibilityName(name);
+  }
 
-    indicator_chip->AnnounceAlert(l10n_util::GetStringFUTF16(
-        IDS_A11Y_INDICATORS_ANNOUNCEMENT, name,
-        l10n_util::GetStringUTF16(IDS_A11Y_OMNIBOX_CHIP_HINT)));
+  content::WebContents* web_contents = location_bar_->GetWebContents();
+  if (indicator_model->ShouldNotifyAccessibility(web_contents)) {
+    ContentSettingImageModelStates* states =
+        ContentSettingImageModelStates::Get(web_contents);
+    if (!states->IconShownRecorded(indicator_model->image_type())) {
+      RecordIndicators(indicator_model, content_settings, /*clicked=*/false);
+      states->SetIconShownRecorded(indicator_model->image_type(), true);
+    }
 
-    RecordIndicators(indicator_model, content_settings, /*clicked=*/false);
-
-    indicator_model->AccessibilityWasNotified(location_bar_->GetWebContents());
+    if (location_bar_->CanAnnounceAlert()) {
+      indicator_chip->AnnounceAlert(
+          location_bar_->ShouldAnnounceAddressBarHint()
+              ? l10n_util::GetStringFUTF16(
+                    IDS_A11Y_INDICATORS_ANNOUNCEMENT, name,
+                    l10n_util::GetStringUTF16(IDS_A11Y_OMNIBOX_CHIP_HINT))
+              : name);
+      indicator_model->AccessibilityWasNotified(web_contents);
+    }
   }
 
   return true;
@@ -465,6 +481,8 @@ void PermissionDashboardController::HideIndicators() {
   permission_dashboard_->GetIndicatorChip()->ResetAnimation(
       PermissionChipInterface::AnimationState::kCollapsed);
   is_verbose_ = false;
+  permission_dashboard_->GetIndicatorChip()->SetAccessibilityName(
+      std::u16string());
   permission_dashboard_->GetIndicatorChip()->SetAccessibilityIgnored(true);
   permission_dashboard_->GetIndicatorChip()->SetVisible(false);
   content_setting_image_model_ = nullptr;
@@ -519,11 +537,14 @@ void PermissionDashboardController::ShowBubble() {
       HideIndicators();
       return;
     }
+    views::BubbleAnchor anchor =
+        permission_dashboard_->GetIndicatorChip()->GetAnchor();
+    if (anchor.IsNull()) {
+      return;
+    }
     ContentSettingBubbleContents* bubble_view_ =
-        new ContentSettingBubbleContents(
-            std::move(bubble_model), web_contents,
-            permission_dashboard_->GetIndicatorChip()->GetAnchor(),
-            views::BubbleBorder::TOP_LEFT);
+        new ContentSettingBubbleContents(std::move(bubble_model), web_contents,
+                                         anchor, views::BubbleBorder::TOP_LEFT);
     HighlightIndicatorChip(*bubble_view_, *location_bar_);
     views::Widget* bubble_widget =
         views::BubbleDialogDelegateView::CreateBubble(bubble_view_);
@@ -562,11 +583,17 @@ void PermissionDashboardController::ShowPageInfoDialog(
     return;
   }
 
+  views::BubbleAnchor anchor = permission_dashboard_->GetAnchor();
+  if (anchor.IsNull()) {
+    return;
+  }
+
   std::unique_ptr<PageInfoBubbleSpecification> specification =
-      PageInfoBubbleSpecification::Builder(permission_dashboard_->GetAnchor(),
+      PageInfoBubbleSpecification::Builder(anchor,
                                            contents->GetTopLevelNativeWindow(),
                                            contents, entry->GetVirtualURL())
           .Build();
+  location_bar_->ConfigurePageInfoBubbleSpecification(*specification);
 
   views::BubbleDialogDelegateView* const bubble =
       PageInfoBubbleView::CreatePageInfoBubble(std::move(specification));
@@ -591,7 +618,7 @@ void PermissionDashboardController::OnIndicatorsChipButtonPressed(
 
   if (PageInfo::IsFileOrInternalPage(url) ||
       url.SchemeIs(content_settings::kExtensionScheme) ||
-      url.SchemeIs(dom_distiller::kDomDistillerScheme)) {
+      url.SchemeIs(web_distiller::kWebDistillerScheme)) {
     ShowBubble();
   } else {
     ShowPageInfoDialog(is_pointer_interaction);
@@ -711,7 +738,7 @@ PermissionDashboardController::GetPermissionIndicatorsTabData() {
   // owned by `TabFeatures`.
   if (tabs::TabInterface* tab =
           tabs::TabInterface::MaybeGetFromContents(web_contents)) {
-    return tab->GetTabFeatures()->permission_indicators_tab_data();
+    return permissions::PermissionIndicatorsTabData::From(tab);
   }
   // Non-tab `WebContents` (e.g. side panels) do not have a `TabInterface`.
   // Attach `PermissionIndicatorsTabData` to the `WebContents` so indicator

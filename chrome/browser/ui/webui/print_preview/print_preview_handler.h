@@ -47,7 +47,8 @@ namespace chrome {
   void NWPrintSetDefaultPrinter(const std::string& printer_name);
   void NWPrintSetPDFPath(const base::FilePath& path);
   const base::FilePath& NWPrintGetPDFPath();
-void NWPrintSetOptions(const base::DictValue* dict, content::WebContents*);
+  void NWPrintSetOptions(const base::DictValue* dict,
+                         content::WebContents* web_contents);
 }
 
 namespace printing {

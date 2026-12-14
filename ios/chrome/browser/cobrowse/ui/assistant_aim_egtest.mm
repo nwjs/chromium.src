@@ -104,7 +104,6 @@ void TapGrabberAndWaitForDetent(AssistantContainerDetent detent) {
 // Opens the composebox, attaches the current tab, and waits for the send button
 // to be enabled.
 void OpenCoBrowse(const GURL& url) {
-  [ComposeboxAppInterface enableAllTools];
   [ComposeboxAppInterface setFuseboxEligible:YES];
   [ComposeboxAppInterface setTabUploadAutoSucceed:YES];
   [ChromeEarlGrey setBoolValue:YES
@@ -397,7 +396,6 @@ void RemoveSharedTab(NSString* title) {
     [ChromeEarlGrey
         clearUserPrefWithName:prefs::kCobrowseTabSharingConsentAccepted];
     [ChromeEarlGrey commitPendingUserPrefsWrite];
-    [ComposeboxAppInterface setAllToolsEnabled:NO];
     [ComposeboxAppInterface setFuseboxEligible:NO];
     [ComposeboxAppInterface setTabUploadAutoSucceed:NO];
   }];
@@ -410,7 +408,6 @@ void RemoveSharedTab(NSString* title) {
   [ChromeEarlGrey commitPendingUserPrefsWrite];
 
   ResetMakeHomeSurfaceOpenImmediately();
-  [ComposeboxAppInterface enableAllTools];
   self.testServer->ServeFilesFromSourceDirectory(
       base::FilePath("ios/testing/data/http_server_files"));
   self.testServer->RegisterRequestHandler(
@@ -1096,7 +1093,7 @@ void RemoveSharedTab(NSString* title) {
 // triggered and not in other windows on iPad.
 - (void)testAssistantOnlyInTriggeringWindowOniPad {
   if (![ChromeEarlGrey areMultipleWindowsSupported]) {
-    EARL_GREY_TEST_DISABLED(@"Multiple windows can't be opened.");
+    EARL_GREY_TEST_SKIPPED(@"Multiple windows can't be opened.");
   }
 
   OpenCoBrowse(_defaultURL);
@@ -1226,10 +1223,6 @@ void RemoveSharedTab(NSString* title) {
 
 // Tests that Co-browse Assistant is hidden when toolbars are hidden.
 - (void)testCobrowseHidesWhenToolbarsHide {
-  // TODO(crbug.com/526935460): Fix this test for ChromeNext.
-  if ([ChromeEarlGrey isChromeNextEnabled]) {
-    EARL_GREY_TEST_SKIPPED(@"Skipped when chromeNext is enabled.");
-  }
   OpenCoBrowse(self.testServer->GetURL("/tall_page.html"));
 
   // Wait for the assistant to appear.
@@ -1606,8 +1599,8 @@ void RemoveSharedTab(NSString* title) {
 }
 
 // Tests that after sending a follow-up query in Co-browse, navigating to a new
-// URL in the SAME tab and re-focusing the Co-browse omnibox auto-attaches the
-// new page while preserving the previously shared page from the same tab.
+// URL in the SAME tab removes the previous page from Shared Tabs and
+// re-focusing the Co-browse omnibox auto-attaches only the new page.
 - (void)testCobrowseFollowUpAfterSameTabNavigation {
   // 1. Open Co-browse on Tab A (/pony.html).
   OpenCoBrowse(self.testServer->GetURL(kPonyPagePath));
@@ -1670,16 +1663,8 @@ void RemoveSharedTab(NSString* title) {
   [[EarlGrey selectElementWithMatcher:cobrowseOmniboxLarge]
       performAction:grey_tap()];
 
-  // 7. Verify that BOTH pony.html (preserved from previous turn) and
-  // chromium_logo_page.html (newly auto-attached from the same tab) are shared.
-  VerifySharedTabs(@[ kPonyPageTitle, kChromiumLogoPageTitle ], @[],
-                   /*dismissAfterVerification=*/YES);
-
-  // 8. Remove pony.html (Page A) from Shared Tabs, refocus the omnibox, and
-  // verify that chromium_logo_page.html (Page B) remains in Shared Tabs.
-  RemoveSharedTab(kPonyPageTitle);
-  [[EarlGrey selectElementWithMatcher:cobrowseOmniboxLarge]
-      performAction:grey_tap()];
+  // 7. Verify that pony.html (navigated away) was removed and only
+  // chromium_logo_page.html (newly auto-attached from the same tab) is shared.
   VerifySharedTabs(@[ kChromiumLogoPageTitle ], @[ kPonyPageTitle ],
                    /*dismissAfterVerification=*/YES);
 }

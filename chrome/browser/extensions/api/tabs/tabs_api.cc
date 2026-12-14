@@ -16,6 +16,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
+#include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
 #include "base/types/optional_util.h"
@@ -46,6 +47,7 @@
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/safe_browsing/buildflags.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -86,6 +88,8 @@
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/unload_controller.h"
+#include "chrome/browser/ui/waap/initial_webui_window_metrics_manager.h"
+#include "chrome/browser/ui/waap/waap_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/webapps/isolated_web_apps/scheme.h"
@@ -101,6 +105,10 @@
 #include "chrome/browser/safe_browsing/extension_telemetry/extension_telemetry_service.h"
 #include "chrome/browser/safe_browsing/extension_telemetry/tabs_api_signal.h"
 #endif
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+#include "chrome/browser/enterprise/connectors/reporting/extension_actor_tracker.h"
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
@@ -640,13 +648,22 @@ base::ListValue TabsQueryFunction::BuildTabList(
     }
 
     TabListInterface* tab_list = TabListInterface::From(browser);
+    // On Android the tab list can be gone while the window is still
+    // enumerable (crbug.com/578132340), and a tab slot can be null when the
+    // native tab was destroyed while still referenced by the Java tab model
+    // (crbug.com/578128713). Skip both instead of crashing.
+    if (!tab_list) {
+      continue;
+    }
     for (int i = 0; i < tab_list->GetTabCount(); ++i) {
       if (tab_index > -1 && i != tab_index) {
         continue;
       }
 
       ::tabs::TabInterface* tab = tab_list->GetTab(i);
-      CHECK(tab);
+      if (!tab) {
+        continue;
+      }
 
       if (!MatchesTab(tab, url_patterns)) {
         continue;
@@ -1086,18 +1103,27 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
 
   BrowserWindowCreateParams create_params(BrowserWindowInterface::TYPE_NORMAL,
                                           *profile_to_use, user_gesture());
+  const base::TimeTicks now = base::TimeTicks::Now();
   CreateBrowserWindow(
       std::move(create_params),
-      base::BindOnce(&TabsCreateFunction::OnBrowserWindowCreated, this));
+      base::BindOnce(&TabsCreateFunction::OnBrowserWindowCreated, this, now));
   return RespondLater();
 }
 
 void TabsCreateFunction::OnBrowserWindowCreated(
+    [[maybe_unused]] base::TimeTicks creation_time,
     BrowserWindowInterface* browser) {
   if (!browser) {
     Respond(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
     return;
   }
+
+#if !BUILDFLAG(IS_ANDROID)
+  if (auto* manager = InitialWebUIWindowMetricsManager::From(browser)) {
+    manager->SetWindowCreationInfo(waap::NewWindowCreationSource::kExtension,
+                                   creation_time);
+  }
+#endif
 
   base::WeakPtr<BrowserWindowInterface> weak_browser = browser->GetWeakPtr();
   browser->GetWindow()->Show();
@@ -1137,6 +1163,13 @@ void TabsCreateFunction::OpenTabInBrowser(BrowserWindowInterface& browser,
   }
 
   content::WebContents* new_contents = result.value();
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (extension()) {
+    enterprise_connectors::ExtensionActorTracker::SetActiveActor(
+        new_contents, extension_id(), static_function_name());
+  }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 #if BUILDFLAG(FULL_SAFE_BROWSING)
   NotifyExtensionTelemetry(Profile::FromBrowserContext(browser_context()),
@@ -1720,6 +1753,13 @@ bool TabsUpdateFunction::UpdateURL(content::WebContents* web_contents,
   // will stay in the omnibox - see https://crbug.com/40693812.
   load_params.transition_type = ui::PAGE_TRANSITION_FROM_API;
 
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (extension()) {
+    enterprise_connectors::ExtensionActorTracker::SetActiveActor(
+        web_contents, extension_id(), static_function_name());
+  }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
   base::WeakPtr<content::NavigationHandle> navigation_handle =
       web_contents->GetController().LoadURLWithParams(load_params);
   // Navigation can fail for any number of reasons at the content layer.
@@ -1815,6 +1855,11 @@ bool TabsMoveFunction::MoveTab(int tab_id,
 
   if (DevToolsWindow::IsDevToolsWindow(contents)) {
     *error = tabs_constants::kNotAllowedForDevToolsError;
+    return false;
+  }
+
+  if (PictureInPictureWindowManager::IsChildWebContents(contents)) {
+    *error = tabs_constants::kNotAllowedForPictureInPictureError;
     return false;
   }
 
@@ -1979,6 +2024,13 @@ ExtensionFunction::ResponseAction TabsReloadFunction::Run() {
     return RespondNow(
         Error(tabs_constants::kNotAllowedForPictureInPictureError));
   }
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (extension()) {
+    enterprise_connectors::ExtensionActorTracker::SetActiveActor(
+        web_contents, extension_id(), static_function_name());
+  }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
   web_contents->GetController().Reload(
       bypass_cache ? content::ReloadType::BYPASSING_CACHE
@@ -2191,6 +2243,11 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
 
     if (DevToolsWindow::IsDevToolsWindow(web_contents)) {
       return RespondNow(Error(tabs_constants::kNotAllowedForDevToolsError));
+    }
+
+    if (PictureInPictureWindowManager::IsChildWebContents(web_contents)) {
+      return RespondNow(
+          Error(tabs_constants::kNotAllowedForPictureInPictureError));
     }
   }
 
@@ -3152,6 +3209,13 @@ ExtensionFunction::ResponseAction TabsGoForwardFunction::Run() {
     return RespondNow(Error(tabs_constants::kNotFoundNextPageError));
   }
 
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (extension()) {
+    enterprise_connectors::ExtensionActorTracker::SetActiveActor(
+        web_contents, extension_id(), static_function_name());
+  }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+
   controller.GoForward();
   return RespondNow(NoArguments());
 }
@@ -3173,6 +3237,13 @@ ExtensionFunction::ResponseAction TabsGoBackFunction::Run() {
   if (!controller.CanGoBack()) {
     return RespondNow(Error(tabs_constants::kNotFoundNextPageError));
   }
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (extension()) {
+    enterprise_connectors::ExtensionActorTracker::SetActiveActor(
+        web_contents, extension_id(), static_function_name());
+  }
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
   controller.GoBack();
   return RespondNow(NoArguments());

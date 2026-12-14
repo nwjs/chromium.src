@@ -13,12 +13,15 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory/weak_ptr.h"
+#include "base/memory_coordinator/memory_limit.h"
+#include "base/memory_coordinator/traits.h"
 #include "base/metrics/field_trial.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
@@ -48,6 +51,7 @@
 #include "net/base/trace_constants.h"
 #include "net/base/url_util.h"
 #include "net/cert/cert_verifier.h"
+#include "net/dns/dns_alias_utility.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/public/secure_dns_policy.h"
 #include "net/http/http_proxy_connect_job.h"
@@ -394,6 +398,25 @@ base::TimeDelta GetAdditionalDelayForMainJob() {
   return features::kAdditionalDelay.Get();
 }
 
+constexpr base::MemoryConsumerTraits kQuicMemoryConsumerTraits(
+    // Bounded capacity of sessions; well under 10MB.
+    base::MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+    // Iterates QuicLRUCache and triggers session frees.
+    base::MemoryConsumerTraits::ReleaseMemoryDataAccess::kReads,
+    // Full handshake can be done if not cached.
+    base::MemoryConsumerTraits::InformationRetention::kLossless,
+    // Asynchronous because this class sometimes doesn't live on the main thread
+    // (in-process mode puts the Network Service main thread as a background
+    // sequence).
+    base::MemoryConsumerTraits::ExecutionType::kAsynchronous,
+    // An evicted ticket costs a full handshake (extra round trip, no 0-RTT) the
+    // next time that origin is connected to.
+    base::MemoryConsumerTraits::RecreateMemoryCost::kExpensive,
+    // Does not maintain a lasting limit. Instead, it performs a one-time
+    // eviction on each OnReleaseMemory() call, so it relies on the memory
+    // coordinator to repeat the signal while under pressure.
+    base::MemoryConsumerTraits::IsStateful::kNo);
+
 std::optional<int> GetQuicSocketSendBufferSize() {
   if (base::FeatureList::IsEnabled(features::kQuicSocketSendBufferSize)) {
     int size = features::kQuicSocketSendBufferSizeParam.Get();
@@ -529,8 +552,22 @@ void QuicSessionRequest::OnQuicSessionCreationComplete(int rv) {
   }
 }
 
+void QuicSessionRequest::WaitForAttemptFailure(
+    CompletionOnceCallback callback) {
+  CHECK(pool_);
+  CHECK(attempt_failure_callback_.is_null());
+  attempt_failure_callback_ = std::move(callback);
+}
+
+void QuicSessionRequest::OnAttemptFailure(int rv) {
+  if (!attempt_failure_callback_.is_null()) {
+    std::move(attempt_failure_callback_).Run(rv);
+  }
+}
+
 void QuicSessionRequest::OnRequestComplete(int rv) {
   pool_ = nullptr;
+  attempt_failure_callback_.Reset();
   std::move(callback_).Run(rv);
 }
 
@@ -575,19 +612,19 @@ QuicSessionPool::QuicCryptoClientConfigOwner::QuicCryptoClientConfigOwner(
     NetworkAnonymizationKey network_anonymization_key,
     std::unique_ptr<quic::ProofVerifier> proof_verifier,
     std::unique_ptr<quic::QuicClientSessionCache> session_cache,
-    size_t max_cache_entries,
     QuicSessionPool* quic_session_pool)
     : network_anonymization_key_(std::move(network_anonymization_key)),
       config_(std::move(proof_verifier), std::move(session_cache)),
       clock_(quic_session_pool->clock_for_testing_
                  ? quic_session_pool->clock_for_testing_.get()
                  : base::DefaultClock::GetInstance()),
-      max_cache_entries_(max_cache_entries),
-      quic_session_pool_(quic_session_pool) {
+      quic_session_pool_(quic_session_pool),
+      memory_consumer_registration_(
+          "QuicSessionPool",
+          kQuicMemoryConsumerTraits,
+          this,
+          base::AsyncMemoryConsumerRegistration::CheckUnregister::kDisabled) {
   DCHECK(quic_session_pool_);
-  memory_pressure_listener_registration_ =
-      std::make_unique<base::AsyncMemoryPressureListenerRegistration>(
-          FROM_HERE, base::MemoryPressureListenerTag::kQuicSessionPool, this);
   config_.set_preferred_groups(
       quic_session_pool_->ssl_config_service_->GetSSLContextConfig()
           .GetSupportedGroups());
@@ -607,12 +644,17 @@ QuicSessionPool::QuicCryptoClientConfigOwner::~QuicCryptoClientConfigOwner() {
   DCHECK_EQ(num_refs_, 0);
 }
 
-void QuicSessionPool::QuicCryptoClientConfigOwner::OnMemoryPressure(
-    base::MemoryPressureLevel memory_pressure_level) {
+void QuicSessionPool::QuicCryptoClientConfigOwner::OnUpdateMemoryLimit() {
+  // Not a stateful consumer. All the work is done in OnReleaseMemory().
+}
+
+void QuicSessionPool::QuicCryptoClientConfigOwner::OnReleaseMemory() {
   quic::SessionCache* session_cache = config_.session_cache();
   if (!session_cache) {
     return;
   }
+
+  base::MemoryLimit limit = memory_limit();
 
   uint64_t now_u64 = std::max<int64_t>(0, clock_->Now().ToTimeT());
 
@@ -620,8 +662,7 @@ void QuicSessionPool::QuicCryptoClientConfigOwner::OnMemoryPressure(
   // entries instead of ignoring memory pressure completely.
   if (base::FeatureList::IsEnabled(
           features::kIgnoreQuicCryptoConfigMemoryPressure)) {
-    if (memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_MODERATE ||
-        memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_CRITICAL) {
+    if (limit <= base::MemoryLimit::ModeratePressureThreshold()) {
       session_cache->RemoveExpiredEntries(
           quic::QuicWallTime::FromUNIXSeconds(now_u64));
     }
@@ -641,23 +682,11 @@ void QuicSessionPool::QuicCryptoClientConfigOwner::OnMemoryPressure(
     return;
   }
 
-  if (base::FeatureList::IsEnabled(base::kStatefulMemoryPressure)) {
-    // The memory pressure level might have changed, which potentially changed
-    // the memory limit. Enforce the new limit.
-    session_cache->UpdateMaxSize(GetMemoryLimit().Scale(max_cache_entries_));
-    return;
-  }
-
-  switch (memory_pressure_level) {
-    case base::MEMORY_PRESSURE_LEVEL_NONE:
-      break;
-    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
-      session_cache->RemoveExpiredEntries(
-          quic::QuicWallTime::FromUNIXSeconds(now_u64));
-      break;
-    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
-      session_cache->Clear();
-      break;
+  if (limit <= base::MemoryLimit::CriticalPressureThreshold()) {
+    session_cache->Clear();
+  } else if (limit <= base::MemoryLimit::ModeratePressureThreshold()) {
+    session_cache->RemoveExpiredEntries(
+        quic::QuicWallTime::FromUNIXSeconds(now_u64));
   }
 }
 
@@ -878,7 +907,7 @@ QuicChromiumClientSession*
 QuicSessionPool::HasMatchingIpSessionForServiceEndpoint(
     const QuicSessionAliasKey& session_alias_key,
     const ServiceEndpoint& service_endpoint,
-    const std::set<std::string>& dns_aliases,
+    const base::flat_set<std::string>& dns_aliases,
     bool use_dns_aliases,
     bool log_negative_result) {
   if (QuicChromiumClientSession* session = HasMatchingIpSession(
@@ -954,7 +983,7 @@ int QuicSessionPool::RequestSession(
     LogUsingExistingSession(net_log, existing_session, destination);
     if (!HasActiveSession(session_key)) {
       QuicSessionAliasKey key(destination, session_key);
-      std::set<std::string> dns_aliases;
+      base::flat_set<std::string> dns_aliases;
       ActivateAndMapSessionToAliasKey(existing_session, key,
                                       std::move(dns_aliases));
     }
@@ -1053,7 +1082,7 @@ std::unique_ptr<QuicSessionAttempt> QuicSessionPool::CreateSessionAttempt(
     base::TimeTicks dns_resolution_end_time,
     std::optional<ResolutionDetails> dns_resolution_details,
     bool use_dns_aliases,
-    std::set<std::string> dns_aliases,
+    base::flat_set<std::string> dns_aliases,
     MultiplexedSessionCreationInitiator session_creation_initiator,
     std::optional<ConnectionManagementConfig> connection_management_config,
     bool is_stale) {
@@ -1502,6 +1531,15 @@ void QuicSessionPool::OnIPAddressChanged(
   }
 }
 
+QuicSessionPool::WeakSessionList QuicSessionPool::GetCurrentSessions() const {
+  WeakSessionList current_sessions;
+  current_sessions.reserve(all_sessions_.size());
+  for (const auto& session : all_sessions_) {
+    current_sessions.push_back(session->GetWeakPtr());
+  }
+  return current_sessions;
+}
+
 void QuicSessionPool::OnNetworkConnected(handles::NetworkHandle network) {
   CollectDataOnPlatformNotification(NETWORK_CONNECTED, network);
   if (params_.migrate_sessions_on_network_change_v2) {
@@ -1515,12 +1553,12 @@ void QuicSessionPool::OnNetworkConnected(handles::NetworkHandle network) {
   }
   // Broadcast network connected to all sessions.
   // If migration is not turned on, session will not migrate but collect data.
-  auto it = all_sessions_.begin();
-  // Sessions may be deleted while iterating through the set.
-  while (it != all_sessions_.end()) {
-    QuicChromiumClientSession* session = it->get();
-    ++it;
-    session->OnNetworkConnected(network);
+  WeakSessionList current_sessions = GetCurrentSessions();
+  for (const base::WeakPtr<QuicChromiumClientSession>& session :
+       current_sessions) {
+    if (session && session->connection()->connected()) {
+      session->OnNetworkConnected(network);
+    }
   }
   NotifyOnNetworkEvent(net::NetworkChangeEvent::kConnected);
 }
@@ -1538,12 +1576,12 @@ void QuicSessionPool::OnNetworkDisconnected(handles::NetworkHandle network) {
   }
   // Broadcast network disconnected to all sessions.
   // If migration is not turned on, session will not migrate but collect data.
-  auto it = all_sessions_.begin();
-  // Sessions may be deleted while iterating through the set.
-  while (it != all_sessions_.end()) {
-    QuicChromiumClientSession* session = it->get();
-    ++it;
-    session->OnNetworkDisconnectedV2(/*disconnected_network*/ network);
+  WeakSessionList current_sessions = GetCurrentSessions();
+  for (const base::WeakPtr<QuicChromiumClientSession>& session :
+       current_sessions) {
+    if (session && session->connection()->connected()) {
+      session->OnNetworkDisconnectedV2(/*disconnected_network*/ network);
+    }
   }
   NotifyOnNetworkEvent(net::NetworkChangeEvent::kDisconnected);
 }
@@ -1581,12 +1619,12 @@ void QuicSessionPool::OnNetworkMadeDefault(handles::NetworkHandle network) {
                       });
   }
 
-  auto it = all_sessions_.begin();
-  // Sessions may be deleted while iterating through the set.
-  while (it != all_sessions_.end()) {
-    QuicChromiumClientSession* session = it->get();
-    ++it;
-    session->OnNetworkMadeDefault(network);
+  WeakSessionList current_sessions = GetCurrentSessions();
+  for (const base::WeakPtr<QuicChromiumClientSession>& session :
+       current_sessions) {
+    if (session && session->connection()->connected()) {
+      session->OnNetworkMadeDefault(network);
+    }
   }
   if (params_.migrate_sessions_on_network_change_v2) {
     set_has_quic_ever_worked_on_current_network(false);
@@ -1678,13 +1716,12 @@ base::TimeDelta QuicSessionPool::GetTimeDelayForWaitingJob(
   return base::Microseconds(srtt) + GetAdditionalDelayForMainJob();
 }
 
-const std::set<std::string>& QuicSessionPool::GetDnsAliasesForSessionKey(
+const base::flat_set<std::string>& QuicSessionPool::GetDnsAliasesForSessionKey(
     const QuicSessionKey& key) const {
   auto it = dns_aliases_by_session_key_.find(key);
 
   if (it == dns_aliases_by_session_key_.end()) {
-    static const base::NoDestructor<std::set<std::string>> emptyvector_result;
-    return *emptyvector_result;
+    return dns_alias_utility::EmptyDnsAliases();
   }
 
   return it->second;
@@ -1695,7 +1732,7 @@ void QuicSessionPool::ActivateSessionForTesting(
   QuicChromiumClientSession* session = new_session.get();
   all_sessions_.insert(std::move(new_session));
   ActivateSession(session->session_alias_key(), session,
-                  std::set<std::string>());
+                  base::flat_set<std::string>());
 }
 
 void QuicSessionPool::DeactivateSessionForTesting(
@@ -1756,7 +1793,7 @@ void QuicSessionPool::LogConnectionIpPooling(bool pooled) {
 QuicChromiumClientSession* QuicSessionPool::HasMatchingIpSession(
     const QuicSessionAliasKey& key,
     const std::vector<IPEndPoint>& ip_endpoints,
-    const std::set<std::string>& aliases,
+    const base::flat_set<std::string>& aliases,
     bool use_dns_aliases,
     bool log_negative_result) {
   const quic::QuicServerId& server_id(key.server_id());
@@ -1782,7 +1819,7 @@ QuicChromiumClientSession* QuicSessionPool::HasMatchingIpSession(
       if (!session->CanPool(server_id.host(), key.session_key())) {
         continue;
       }
-      std::set<std::string> dns_aliases;
+      base::flat_set<std::string> dns_aliases;
       if (use_dns_aliases) {
         dns_aliases = aliases;
       }
@@ -1811,7 +1848,7 @@ QuicChromiumClientSession* QuicSessionPool::HasMatchingIpSession(
         (ignore_ip_matching_when_finding_existing_sessions_ &&
          quic::ContainsQuicTag(session->received_connection_options(),
                                quic::kNOIP))) {
-      std::set<std::string> dns_aliases;
+      base::flat_set<std::string> dns_aliases;
       if (use_dns_aliases) {
         dns_aliases = aliases;
       }
@@ -2600,7 +2637,7 @@ QuicSessionPool::CreateSessionHelper(
 
 void QuicSessionPool::ActivateSession(const QuicSessionAliasKey& key,
                                       QuicChromiumClientSession* session,
-                                      std::set<std::string> dns_aliases) {
+                                      base::flat_set<std::string> dns_aliases) {
   DCHECK(!HasActiveSession(key.session_key()));
   UMA_HISTOGRAM_COUNTS_1M("Net.QuicActiveSessions", active_sessions_.size());
   ActivateAndMapSessionToAliasKey(session, key, std::move(dns_aliases));
@@ -2610,6 +2647,42 @@ void QuicSessionPool::ActivateSession(const QuicSessionAliasKey& key,
   ip_aliases_[peer_address].insert(session);
   DCHECK(!session_peer_ip_.contains(session));
   session_peer_ip_[session] = peer_address;
+
+  if (!active_jobs_.empty() &&
+      base::FeatureList::IsEnabled(
+          features::kProactiveIpPoolingForInFlightJobs)) {
+    // Post asynchronously so the activating job (if in `active_jobs_` with
+    // `DoConfirmConnection()` / `OnTlsHandshakeComplete()` on the stack)
+    // finishes `OnJobComplete()` first, and synchronous request callbacks on
+    // pooled jobs cannot reentrantly close `session` or destroy `this`
+    // mid-activation.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&QuicSessionPool::NotifyActiveJobsOfSessionActivation,
+                       weak_factory_.GetWeakPtr(), peer_address));
+  }
+}
+
+void QuicSessionPool::NotifyActiveJobsOfSessionActivation(
+    const IPEndPoint& peer_address) {
+  if (active_jobs_.empty()) {
+    return;
+  }
+  std::vector<QuicSessionKey> job_keys;
+  job_keys.reserve(active_jobs_.size());
+  for (const auto& [job_key, job] : active_jobs_) {
+    job_keys.push_back(job_key);
+  }
+  base::WeakPtr<QuicSessionPool> weak_this = weak_factory_.GetWeakPtr();
+  for (const QuicSessionKey& job_key : job_keys) {
+    if (!weak_this) {
+      return;
+    }
+    auto it = active_jobs_.find(job_key);
+    if (it != active_jobs_.end()) {
+      it->second->OnSessionActivatedForIp(peer_address);
+    }
+  }
 }
 
 void QuicSessionPool::MarkAllActiveSessionsGoingAway(
@@ -2730,7 +2803,13 @@ void QuicSessionPool::InitializeMigrationOptions() {
   bool retry_on_alternate_network_before_handshake =
       params_.retry_on_alternate_network_before_handshake;
   bool migrate_idle_sessions = params_.migrate_idle_sessions;
-  bool allow_port_migration = params_.allow_port_migration;
+  // Check `kQuicEnablePortMigration` here rather than using it as the default
+  // value of `QuicParams::allow_port_migration` so that embedders that
+  // explicitly populate `QuicParams` cannot enable port migration when the
+  // feature is disabled.
+  bool allow_port_migration =
+      params_.allow_port_migration &&
+      base::FeatureList::IsEnabled(features::kQuicEnablePortMigration);
   params_.migrate_sessions_on_network_change_v2 = false;
   params_.migrate_sessions_early_v2 = false;
   params_.allow_port_migration = false;
@@ -2864,13 +2943,18 @@ void QuicSessionPool::ProcessGoingAwaySession(
     return;
   }
 
-  if (record_network_stats) {
+  // A session closed by a local cancellation, such as the loser of a
+  // connection race or an attempt cancelled for proactive IP pooling, says
+  // nothing about the path. Keep the stats recorded by earlier sessions.
+  if (record_network_stats && !session->WasClosedByLocalCancellation()) {
     http_server_properties_->ClearServerNetworkStats(
         server, session->quic_session_key().network_anonymization_key());
   }
 
-  UMA_HISTOGRAM_COUNTS_1M("Net.QuicHandshakeNotConfirmedNumPacketsReceived",
-                          stats.packets_received);
+  if (!session->ShouldSkipUnconfirmedHandshakeMetrics()) {
+    UMA_HISTOGRAM_COUNTS_1M("Net.QuicHandshakeNotConfirmedNumPacketsReceived",
+                            stats.packets_received);
+  }
 
   if (!session_was_active) {
     return;
@@ -2895,7 +2979,7 @@ void QuicSessionPool::ProcessGoingAwaySession(
 void QuicSessionPool::ActivateAndMapSessionToAliasKey(
     QuicChromiumClientSession* session,
     QuicSessionAliasKey key,
-    std::set<std::string> dns_aliases) {
+    base::flat_set<std::string> dns_aliases) {
   active_sessions_[key.session_key()] = session;
   dns_aliases_by_session_key_[key.session_key()] = std::move(dns_aliases);
   session_aliases_[session].insert(std::move(key));
@@ -2957,7 +3041,7 @@ QuicSessionPool::CreateCryptoConfigHandle(QuicCryptoClientConfigKey key) {
               key.network_anonymization_key),
           std::make_unique<quic::QuicClientSessionCache>(
               kDefaultQuicSessionCacheSize),
-          kDefaultQuicSessionCacheSize, this);
+          this);
 
   quic::QuicCryptoClientConfig* crypto_config = crypto_config_owner->config();
   crypto_config->AddCanonicalSuffix(".c.youtube.com");

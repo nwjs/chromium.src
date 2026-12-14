@@ -39,6 +39,7 @@
 #include "base/test/bind.h"
 #include "base/test/gmock_expected_support.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -147,6 +148,7 @@
 #include "extensions/common/extension_l10n_util.h"
 #include "extensions/common/extension_resource.h"
 #include "extensions/common/extension_urls.h"
+#include "extensions/common/features/simple_feature.h"
 #include "extensions/common/file_util.h"
 #include "extensions/common/manifest_constants.h"
 #include "extensions/common/manifest_handlers/background_info.h"
@@ -930,7 +932,6 @@ class ExtensionServiceTest : public ExtensionServiceTestWithInstall {
         ->proxy()
         ->UpdateOrCreateBucket(
             storage::BucketInitParams::ForDefaultBucket(storage_key),
-            base::SingleThreadTaskRunner::GetCurrentDefault(),
             future.GetCallback());
     return future.Take().transform(&storage::BucketInfo::ToBucketLocator);
   }
@@ -5744,7 +5745,6 @@ TEST_F(ExtensionServiceTest, ClearExtensionData) {
   const Extension* extension = InstallCRX(path, INSTALL_NEW);
   ASSERT_TRUE(extension);
   GURL ext_url(extension->url());
-  std::string origin_id = storage::GetIdentifierFromOrigin(ext_url);
 
   // Set a cookie for the extension.
   net::CookieStore* cookie_store =
@@ -5869,7 +5869,6 @@ TEST_F(ExtensionServiceTest, ClearAppData) {
       AppLaunchInfo::GetFullLaunchURL(extension).DeprecatedGetOriginAsURL());
   EXPECT_TRUE(profile()->GetExtensionSpecialStoragePolicy()->IsStorageUnlimited(
       origin1));
-  std::string origin_id = storage::GetIdentifierFromOrigin(origin1);
 
   // Install app2 from the same origin with unlimited storage.
   extension = PackAndInstallCRX(data_dir().AppendASCII("app2"), INSTALL_NEW);
@@ -7446,8 +7445,7 @@ TEST_F(ExtensionServiceTest, ConcurrentExternalLocalFile) {
 // permissions.
 TEST_F(ExtensionServiceTest, InstallAllowlistedExtension) {
   std::string test_id = "hdkklepkcpckhnpgjnmbdfhehckloojk";
-  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
-      switches::kAllowlistedExtensionID, test_id);
+  SimpleFeature::ScopedThreadUnsafeAllowlistForTest allowlist(test_id);
 
   InitializeEmptyExtensionService();
   base::FilePath path = data_dir().AppendASCII("permissions");
@@ -8360,7 +8358,6 @@ TEST_F(ExtensionServiceTest, UninstallBlocklistedExtension) {
   std::string id = (*(registry()->enabled_extensions().begin()))->id();
   service()->BlocklistExtensionForTest(id);
   EXPECT_NE(nullptr, registry()->GetInstalledExtension(id));
-  std::u16string error;
   EXPECT_TRUE(registrar()->UninstallExtension(
       id, UNINSTALL_REASON_USER_INITIATED, nullptr));
   EXPECT_EQ(nullptr, registry()->GetInstalledExtension(id));
@@ -8850,6 +8847,53 @@ TEST_F(ExtensionServiceTest,
   ExtensionUpdater* updater = ExtensionUpdater::Get(profile());
   ASSERT_TRUE(updater);
   EXPECT_FALSE(updater->WillCheckSoon());
+}
+
+// Regression test for crbug.com/581702596: Verifies that when an installed
+// extension fails the policy minimum version requirement on startup,
+// ExtensionService::Init() starts ExtensionUpdater before
+// CheckManagementPolicy() triggers an update check for the disabled extension.
+TEST_F(ExtensionServiceTest,
+       MinimumVersionRequiredOnStartupTriggersUpdateCheck) {
+  ExtensionUpdater::ScopedSkipScheduledCheckForTest skip_scheduled_checks;
+  InitPluginService();
+  ExtensionServiceInitParams params;
+  ASSERT_TRUE(
+      params.ConfigureByTestDataDirectory(data_dir().AppendASCII("good")));
+  base::ReplaceFirstSubstringAfterOffset(
+      &params.prefs_content.value(), 0, "\"version\": \"1.0\",",
+      "\"version\": \"1.0\", "
+      "\"update_url\": \"http://example.com/update_url\",");
+  params.autoupdate_enabled = true;
+  InitializeExtensionService(std::move(params));
+
+  ExtensionDownloaderTestHelper helper;
+  NullExtensionCache extension_cache;
+  ExtensionUpdater* updater = ExtensionUpdater::Get(profile());
+  ASSERT_TRUE(updater);
+  updater->SetExtensionDownloaderForTesting(helper.CreateDownloader());
+  updater->SetExtensionCacheForTesting(&extension_cache);
+
+  {
+    ExtensionManagementPolicyUpdater pref(policy_provider());
+    pref.SetMinimumVersionRequired(kGood2, "2.0.0.0");
+  }
+
+  service()->Init();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return helper.test_url_loader_factory().NumPending() == 1; }));
+
+  EXPECT_FALSE(registry()->enabled_extensions().Contains(kGood2));
+  EXPECT_TRUE(registry()->disabled_extensions().Contains(kGood2));
+  EXPECT_THAT(prefs()->GetDisableReasons(kGood2),
+              testing::UnorderedElementsAre(
+                  disable_reason::DISABLE_UPDATE_REQUIRED_BY_POLICY));
+  EXPECT_THAT(
+      helper.test_url_loader_factory().GetPendingRequest(0)->request.url.spec(),
+      testing::HasSubstr(kGood2));
+
+  updater->SetExtensionDownloaderForTesting(nullptr);
+  updater->Stop();
 }
 
 class ExternalExtensionPriorityTest

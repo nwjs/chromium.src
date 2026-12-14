@@ -83,7 +83,7 @@ TabScrollButtonContainer::TabScrollButtonIPHController::
       tab_scroll_button_container_(tab_scroll_button_container) {
   CHECK(tab_scroll_button_container_);
   observation_.Observe(tab_scroll_button_container_);
-  if (tab_scroll_button_container_->GetVisible()) {
+  if (tab_scroll_button_container_->IsDrawn()) {
     show_iph_timer_.Start(
         FROM_HERE, kIPHDisplayDelay,
         base::BindOnce(&TabScrollButtonContainer::TabScrollButtonIPHController::
@@ -99,7 +99,10 @@ void TabScrollButtonContainer::TabScrollButtonIPHController::
     OnViewVisibilityChanged(views::View* observed_view,
                             views::View* starting_view,
                             bool visible) {
-  if (!visible) {
+  // `visible` reflects `starting_view`, so ancestor or Widget visibility
+  // changes notify hidden descendants as well. Check `IsDrawn()` too so the
+  // timer only runs when the container itself is actually shown.
+  if (!visible || !tab_scroll_button_container_->IsDrawn()) {
     show_iph_timer_.Stop();
     return;
   }
@@ -124,6 +127,9 @@ void TabScrollButtonContainer::TabScrollButtonIPHController::
 }
 
 void TabScrollButtonContainer::TabScrollButtonIPHController::MaybeShowIPH() {
+  if (!tab_scroll_button_container_->IsDrawn()) {
+    return;
+  }
   if (auto* user_education =
           BrowserUserEducationInterface::From(browser_window_interface_)) {
     user_education->MaybeShowFeaturePromo(
@@ -162,13 +168,9 @@ TabScrollButtonContainer::TabScrollButtonContainer(
                                     ? IDS_ACCNAME_TAB_SCROLL_TRAILING
                                     : IDS_ACCNAME_TAB_SCROLL_LEADING));
   start_scroll_button_->SetForegroundFrameActiveColorId(
-      kColorTabStripScrollButtonIcon);
+      kColorTabForegroundInactiveFrameActive);
   start_scroll_button_->SetForegroundFrameInactiveColorId(
-      kColorTabStripScrollButtonIcon);
-  start_scroll_button_->SetBackgroundFrameActiveColorId(
-      kColorTabStripScrollButtonBackground);
-  start_scroll_button_->SetBackgroundFrameInactiveColorId(
-      kColorTabStripScrollButtonBackground);
+      kColorTabForegroundInactiveFrameInactive);
   start_scroll_button_->set_paint_transparent_for_glass(true);
 
   end_scroll_button_ = AddChildView(std::make_unique<TabStripControlButton>(
@@ -184,13 +186,9 @@ TabScrollButtonContainer::TabScrollButtonContainer(
       base::i18n::IsRTL() ? IDS_ACCNAME_TAB_SCROLL_LEADING
                           : IDS_ACCNAME_TAB_SCROLL_TRAILING));
   end_scroll_button_->SetForegroundFrameActiveColorId(
-      kColorTabStripScrollButtonIcon);
+      kColorTabForegroundInactiveFrameActive);
   end_scroll_button_->SetForegroundFrameInactiveColorId(
-      kColorTabStripScrollButtonIcon);
-  end_scroll_button_->SetBackgroundFrameActiveColorId(
-      kColorTabStripScrollButtonBackground);
-  end_scroll_button_->SetBackgroundFrameInactiveColorId(
-      kColorTabStripScrollButtonBackground);
+      kColorTabForegroundInactiveFrameInactive);
   end_scroll_button_->set_paint_transparent_for_glass(true);
   start_scroll_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets()));
   end_scroll_button_->SetBorder(views::CreateEmptyBorder(gfx::Insets()));
@@ -277,10 +275,13 @@ bool TabScrollButtonContainer::IsPositionInWindowCaption(const gfx::Point& p) {
 }
 
 void TabScrollButtonContainer::SetScrollView(views::ScrollView* scroll_view) {
+  scroll_synchronizer_.reset();
   scroll_view_ = scroll_view;
 
   if (scroll_view == nullptr) {
     animation_.Stop();
+  } else {
+    scroll_synchronizer_ = scroll_view_->EnableScrollSynchronization();
   }
 }
 

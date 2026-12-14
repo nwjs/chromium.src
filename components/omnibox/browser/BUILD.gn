@@ -18,6 +18,10 @@ if (is_android) {
   import("//third_party/jni_zero/jni_zero.gni")
 }
 
+# TODO(ender): ENABLE_VR is no longer consulted by the omnibox. Remove this
+# target once the remaining includers outside //components/omnibox
+# (chrome/browser/ui/views/payments, ios/chrome/browser/autocomplete) drop
+# their include of buildflags.h.
 buildflag_header("buildflags") {
   header = "buildflags.h"
   flags = [ "ENABLE_VR=$enable_vr" ]
@@ -86,6 +90,7 @@ aggregate_vector_icons("omnibox_vector_icons") {
     "price_tracking_disabled_old.icon",
     "product_chrome_refresh_old.icon",
     "product_old.icon",
+    "prompt_suggestion.icon",
     "public.icon",
     "reply_rotated180_custom.icon",
     "search_spark.icon",
@@ -248,8 +253,6 @@ static_library("browser") {
     "favicon_cache.h",
     "featured_search_provider.cc",
     "featured_search_provider.h",
-    "history_embeddings_provider.cc",
-    "history_embeddings_provider.h",
     "history_fuzzy_provider.cc",
     "history_fuzzy_provider.h",
     "history_match.cc",
@@ -310,6 +313,7 @@ static_library("browser") {
     "on_device_model_update_listener.h",
     "on_device_tail_model_executor.cc",
     "on_device_tail_model_executor.h",
+    "on_device_tail_model_executor_constants.h",
     "on_device_tail_model_service.cc",
     "on_device_tail_model_service.h",
     "on_device_tail_tokenizer.cc",
@@ -345,6 +349,8 @@ static_library("browser") {
     "shortcuts_database.h",
     "shortcuts_provider.cc",
     "shortcuts_provider.h",
+    "suggest_template_info_utils.cc",
+    "suggest_template_info_utils.h",
     "suggestion_group_util.cc",
     "suggestion_group_util.h",
     "tab_group_provider.cc",
@@ -410,11 +416,9 @@ static_library("browser") {
     "//components/bookmarks/browser",
     "//components/component_updater",
     "//components/contextual_tasks/public:feature_list",
-    "//components/dom_distiller/core",
     "//components/favicon/core",
     "//components/favicon_base",
     "//components/history_clusters/core",
-    "//components/history_embeddings/core",
     "//components/keyed_service/core",
     "//components/metrics",
     "//components/navigation_metrics",
@@ -437,6 +441,7 @@ static_library("browser") {
     "//components/variations/net",
     "//components/variations/service",
     "//components/vector_icons",
+    "//components/web_distiller/core",
     "//extensions/buildflags",
     "//net",
     "//services/metrics/public/cpp:metrics_cpp",
@@ -449,6 +454,7 @@ static_library("browser") {
     "//third_party/re2",
     "//ui/base",
     "//ui/gfx",
+    "//ui/webui:buildflags",
   ]
 
   if (is_android) {
@@ -467,6 +473,11 @@ static_library("browser") {
     ]
   } else {
     deps += [ "//components/keep_alive_registry" ]
+  }
+
+  # The suggest inventory fallback serves the NTP action chips, which only
+  # exist in the WebUI NTP.
+  if (enable_webui_ntp) {
     sources += [
       "suggest_inventory_fallback_prompts.h",
       "suggest_inventory_fallback_utils.cc",
@@ -492,7 +503,7 @@ static_library("browser") {
     public_deps += [ "//content/public/browser" ]
   }
 
-  if ((!is_android || enable_vr) && !is_ios) {
+  if (!is_ios) {
     deps += [ ":vector_icons" ]
   }
 
@@ -565,15 +576,14 @@ static_library("location_bar") {
     "//url",
   ]
   deps = [
-    ":buildflags",
     "//components/contextual_tasks/public:feature_list",
-    "//components/dom_distiller/core",
     "//components/lens/proto/server:proto",
     "//components/safe_browsing/core/common",
     "//components/search_engines",
     "//components/security_interstitials/core",
     "//components/strings",
     "//components/url_formatter",
+    "//components/web_distiller/core",
     "//net",
     "//third_party/protobuf:protobuf_lite",
     "//third_party/re2",
@@ -585,7 +595,7 @@ static_library("location_bar") {
     deps += [ "//chromeos/constants" ]
   }
 
-  if ((!is_android || enable_vr) && !is_ios) {
+  if (!is_ios) {
     deps += [ ":vector_icons" ]
   }
 
@@ -842,7 +852,6 @@ static_library("test_support") {
     "//components/bookmarks/test",
     "//components/history/core/browser",
     "//components/history/core/test",
-    "//components/history_embeddings/core",
     "//components/optimization_guide/core",
     "//components/optimization_guide/proto:optimization_guide_proto",
     "//components/prefs:test_support",
@@ -923,7 +932,6 @@ source_set("unit_tests") {
     "enterprise_search_aggregator_suggestions_service_unittest.cc",
     "favicon_cache_unittest.cc",
     "featured_search_provider_unittest.cc",
-    "history_embeddings_provider_unittest.cc",
     "history_fuzzy_provider_unittest.cc",
     "history_provider_unittest.cc",
     "history_quick_provider_unittest.cc",
@@ -956,6 +964,7 @@ source_set("unit_tests") {
     "shortcuts_backend_unittest.cc",
     "shortcuts_database_unittest.cc",
     "shortcuts_provider_unittest.cc",
+    "suggest_template_info_utils_unittest.cc",
     "suggestion_group_unittest.cc",
     "tab_group_provider_unittest.cc",
     "tailored_word_break_iterator_unittest.cc",
@@ -985,10 +994,8 @@ source_set("unit_tests") {
     "//components/bookmarks/test",
     "//components/content_settings/core/browser",
     "//components/contextual_tasks/public:feature_list",
-    "//components/dom_distiller/core",
     "//components/favicon/core/test:test_support",
     "//components/history/core/test",
-    "//components/history_embeddings/core",
     "//components/ntp_tiles",
     "//components/omnibox/common",
     "//components/omnibox/composebox:unit_tests",
@@ -1019,6 +1026,7 @@ source_set("unit_tests") {
     "//components/variations:test_support",
     "//components/variations/net",
     "//components/vector_icons",
+    "//components/web_distiller/core",
     "//extensions/buildflags",
     "//net/traffic_annotation:test_support",
     "//services/metrics/public/cpp:ukm_builders",
@@ -1029,17 +1037,17 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//ui/base:test_support",
     "//ui/gfx:test_support",
+    "//ui/webui:buildflags",
     "//url",
   ]
 
-  if (!is_android) {
+  if (enable_webui_ntp) {
     sources += [ "suggest_inventory_fallback_utils_unittest.cc" ]
   }
 
-  if ((!is_android || enable_vr) && !is_ios) {
+  if (!is_ios) {
     sources += [ "location_bar_model_util_unittest.cc" ]
     deps += [
-      ":buildflags",
       "//components/omnibox/browser:vector_icons",
       "//components/vector_icons",
     ]

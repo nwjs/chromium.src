@@ -9,6 +9,7 @@
 #define UI_BASE_TEMPLATE_EXPRESSIONS_H_
 
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -29,10 +30,17 @@ void TemplateReplacementsFromDictionaryValue(
     TemplateReplacements* replacements);
 
 // Replace $i18n*{foo} in the format string with the value for the foo key in
-// |replacements|.  If the key is not found in the |replacements| that item will
-// be unaltered.
+// `replacements`. Crashes with a CHECK if a key is not found in `replacements`.
 COMPONENT_EXPORT(UI_BASE)
 std::string ReplaceTemplateExpressions(
+    std::string_view source,
+    const TemplateReplacements& replacements,
+    bool skip_unexpected_placeholder_check = false);
+
+// Same as `ReplaceTemplateExpressions()`, but returns `std::nullopt` instead of
+// crashing if a key in `source` is not found in `replacements`.
+COMPONENT_EXPORT(UI_BASE)
+std::optional<std::string> TryReplaceTemplateExpressions(
     std::string_view source,
     const TemplateReplacements& replacements,
     bool skip_unexpected_placeholder_check = false);
@@ -46,8 +54,10 @@ std::string ReplaceTemplateExpressions(
 // true on success, false on failure. On failure, |output| will not populated.
 // Replacement will fail if a single HTML template string cannot be identified
 // (e.g. not terminated, multiple _template: html`... in a single file), or if
-// executing the replacements would be unsafe (e.g. result in unescaped
-// backticks or "${" within the HTML string).
+// executing the replacements would produce an invalid or ambiguous template
+// literal (e.g. resulting in "${" or preceded by an unescaped backslash within
+// the HTML string). Backslashes and backticks within replacement values are
+// escaped for JavaScript template literals.
 // Note: Currently, this only supports the legacy Polymer syntax, i.e.:
 //     _template: html` ... `,
 COMPONENT_EXPORT(UI_BASE)

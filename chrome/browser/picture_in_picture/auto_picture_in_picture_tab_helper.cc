@@ -42,8 +42,8 @@
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+#include "chrome/browser/safe_browsing/db/v5_get_hash_protocol_manager_factory.h"
 #include "chrome/browser/safe_browsing/safe_browsing_service.h"
-#include "chrome/browser/safe_browsing/v5_get_hash_protocol_manager_factory.h"
 #include "components/safe_browsing/core/browser/db/v5_get_hash_protocol_manager.h"
 #endif
 
@@ -506,7 +506,19 @@ void AutoPictureInPictureTabHelper::OnOcclusionStateChanged(
       }
       break;
     case OcclusionState::kVisible:
-      MaybeExitAutoPictureInPicture();
+      if (is_in_auto_picture_in_picture_) {
+        // Exit asynchronously so we don't close the picture-in-picture window
+        // while inside a visibility/occlusion observer notification (e.g. while
+        // a child dialog widget is in the middle of showing).
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(
+                &AutoPictureInPictureTabHelper::
+                    MaybeExitAutoPictureInPictureIfTabIsActiveAndVisible,
+                weak_factory_.GetWeakPtr()));
+      } else {
+        MaybeExitAutoPictureInPicture();
+      }
       break;
     case OcclusionState::kHidden:
       // Don't make any changes for a hidden state. If we're already in autopip
@@ -789,7 +801,8 @@ bool AutoPictureInPictureTabHelper::IsEligibleForAutoPictureInPicture(
 
 bool AutoPictureInPictureTabHelper::MeetsVideoPlaybackConditions() const {
   return has_audio_focus_ && is_playing_ && WasRecentlyAudible() &&
-         has_safe_url_ && MeetsMediaEngagementConditions();
+         has_safe_url_ && MeetsMediaEngagementConditions() &&
+         !web_contents()->IsBeingVisiblyCaptured();
 }
 
 bool AutoPictureInPictureTabHelper::IsUsingCameraOrMicrophone() const {

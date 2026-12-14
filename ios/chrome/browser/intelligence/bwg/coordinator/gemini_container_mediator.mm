@@ -4,12 +4,21 @@
 
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_container_mediator.h"
 
+#import <algorithm>
 #import <memory>
 #import <optional>
+#import <utility>
 
+#import "base/cancelable_callback.h"
+#import "base/functional/bind.h"
+#import "base/functional/callback.h"
+#import "base/location.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/time/time.h"
+#import "base/timer/timer.h"
 #import "components/actor/core/task_source_info.h"
+#import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/prefs/ios/pref_observer_bridge.h"
@@ -19,6 +28,7 @@
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "ios/chrome/browser/assistant/coordinator/assistant_container_commands.h"
+#import "ios/chrome/browser/assistant/ui/assistant_container_detent.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_view_controller.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/fullscreen/public/fullscreen_metrics.h"
@@ -27,6 +37,7 @@
 #import "ios/chrome/browser/intelligence/actor/public/actor_task_lifecycle_observer.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_data.h"
+#import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_actor_task_store.h"
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_container_mediator_delegate.h"
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_container_mediator_event_handler.h"
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_container_ui_state_manager.h"
@@ -38,7 +49,7 @@
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_session_handler.h"
-#import "ios/chrome/browser/intelligence/bwg/model/gemini_shared_tabs_delegate.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_shared_tabs_manager.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper_observer.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_picker_handler.h"
@@ -62,7 +73,9 @@
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer.h"
 #import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
 #import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
+#import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/public/snackbar/snackbar_message.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/grit/ios_strings.h"
@@ -105,12 +118,26 @@ using ios::provider::GeminiViewState;
 
 namespace {
 
+// Maximum time to wait for full page context generation before presenting the
+// container when the invocation auto-submits its prompt.
+constexpr base::TimeDelta kAutoSubmitPageContextTimeout = base::Seconds(2);
+// Minimum zero-state medium detent height, as a ratio of the large detent
+// height. This is a Gemini zero-state requirement, independent of the
+// container's own default medium detent.
+constexpr CGFloat kMinZeroStateDetentHeightRatio = 0.5;
+
 // Returns whether a page context in computation `state` can be shared with
 // Gemini.
 bool IsPageContextComputationEligible(
     ios::provider::GeminiPageContextComputationState state) {
   return state == ios::provider::GeminiPageContextComputationState::kSuccess ||
          state == ios::provider::GeminiPageContextComputationState::kPending;
+}
+
+// Returns whether `startup_state` requests auto-submitting a non-empty prompt.
+bool IsAutoSubmitStartupState(GeminiStartupState* startup_state) {
+  return startup_state.shouldAutoSubmit &&
+         startup_state.prepopulatedPrompt.length > 0;
 }
 
 // Internal C++ observer for `WebStateList` active `WebState` changes.
@@ -180,6 +207,10 @@ class GeminiContainerMediatorTabHelperObserver
   raw_ptr<actor::ActorService> _actorService;
   // ID of the Gemini actor task driving actuation, if any.
   std::optional<actor::ActorTaskId> _actuationTaskId;
+  // Store of the Gemini actor task driving actuation, if any.
+  // TODO(crbug.com/579385900): Move ownership to a profile-scoped
+  // `GeminiActorTaskManager` so the store outlives the container.
+  GeminiActorTaskStore* _actuationTaskStore;
   // Authentication service used to retrieve the primary identity.
   raw_ptr<AuthenticationService> _authService;
   // Incognito state for the browser's scene.
@@ -191,14 +222,18 @@ class GeminiContainerMediatorTabHelperObserver
   std::unique_ptr<PrefChangeRegistrar> _prefChangeRegistrar;
   // Observer bridge for preference changes.
   std::unique_ptr<PrefObserverBridge> _prefObserverBridge;
-  // Delegate for shared tabs in a Gemini session.
-  raw_ptr<GeminiSharedTabsDelegate> _sharedTabsDelegate;
+  // Manager for shared tabs in a Gemini session.
+  raw_ptr<GeminiSharedTabsManager> _sharedTabsManager;
   // Manager for tracking and recording Gemini session metrics.
   GeminiSessionMetricsManager* _sessionMetricsManager;
   // Track if we have triggered feature engagement for Gemini Live IPH or New
   // Badge.
   BOOL _hasTriggeredGeminiLiveIPH;
   BOOL _hasTriggeredGeminiLiveNewBadge;
+  // Whether the "What can Gemini do" suggestion was shown during the current
+  // Gemini session. Its feature engagement trigger event is recorded once when
+  // the session ends, so the suggestion stays visible for the whole session.
+  BOOL _hasShownWhatCanGeminiDoSuggestion;
   // State manager for container UI state transitions.
   GeminiContainerUIStateManager* _stateManager;
   // Observer for `WebStateList` active `WebState` changes.
@@ -220,6 +255,19 @@ class GeminiContainerMediatorTabHelperObserver
   // shared with Gemini (e.g. protected page). Updated on every page context
   // propagation, including partial ones on navigation and tab switches.
   BOOL _activePageContextIneligible;
+  // Pending container presentation waiting for full page context generation
+  // before auto-submitting its prompt.
+  base::CancelableRepeatingCallback<void(GeminiPageContext*)>
+      _pendingPresentation;
+  // Timer bounding how long `_pendingPresentation` waits for full page context.
+  base::OneShotTimer _pendingPresentationTimer;
+  // Full page context generated during `prepareForPresentation` to seed the
+  // initial UI state when `didPresentContainer` is called.
+  GeminiPageContext* _initialPageContext;
+  // Last large detent height reported by the assistant container, or a
+  // non-positive value until it is computed. This is used to calculate the
+  // medium detent height in zero state.
+  NSInteger _lastLargeDetentHeight;
 }
 
 - (instancetype)
@@ -227,12 +275,12 @@ class GeminiContainerMediatorTabHelperObserver
              actorService:(actor::ActorService*)actorService
     authenticationService:(AuthenticationService*)authService
              eventHandler:(GeminiContainerMediatorEventHandler*)eventHandler
-       sharedTabsDelegate:(GeminiSharedTabsDelegate*)sharedTabsDelegate
+        sharedTabsManager:(GeminiSharedTabsManager*)sharedTabsManager
     sessionMetricsManager:(GeminiSessionMetricsManager*)sessionMetricsManager {
   self = [super init];
   if (self) {
     _eventHandler = eventHandler;
-    _sharedTabsDelegate = sharedTabsDelegate;
+    _sharedTabsManager = sharedTabsManager;
     _sessionMetricsManager = sessionMetricsManager;
     _authService = authService;
     if (browser) {
@@ -246,7 +294,7 @@ class GeminiContainerMediatorTabHelperObserver
     _actorService = actorService;
     _gatewayManager = [[GeminiGatewayManager alloc] initWithBrowser:browser
                                                   viewStateDelegate:self];
-    _gatewayManager.tabPickerHandler.sharedTabsDelegate = sharedTabsDelegate;
+    _gatewayManager.tabPickerHandler.sharedTabsManager = sharedTabsManager;
     _stateManager = [[GeminiContainerUIStateManager alloc] init];
     _stateManager.delegate = self;
   }
@@ -288,25 +336,18 @@ class GeminiContainerMediatorTabHelperObserver
 
 - (BOOL)shouldShowSuggestionChipsForEntryPoint:
     (gemini::EntryPoint)entryPoint {
-  if (entryPoint == gemini::EntryPoint::AtMemorySearch) {
+  if ([GeminiContainerUIStateManager
+          shouldSuppressSuggestionChipsForEntryPoint:entryPoint]) {
     return NO;
   }
 
   GeminiTabHelper* geminiTabHelper = [self activeTabHelper];
-  if (!geminiTabHelper) {
-    return NO;
-  }
-
-  bool shouldShow = geminiTabHelper->ShouldShowSuggestionChips();
-  if (IsAppSwitcherAISummarizationEnabled() &&
-      entryPoint == gemini::EntryPoint::AppSwitcherAISummarization) {
-    shouldShow = false;
-  }
-  return shouldShow;
+  return geminiTabHelper && geminiTabHelper->ShouldShowSuggestionChips();
 }
 
-- (void)fetchZeroStateSuggestions:(GeminiStartupState*)startupState {
-  if (!self.zeroStateConsumer || !startupState) {
+- (void)fetchZeroStateSuggestions {
+  if (!self.zeroStateConsumer ||
+      !_stateManager.currentUIState.zeroStateVisible) {
     return;
   }
 
@@ -314,9 +355,10 @@ class GeminiContainerMediatorTabHelperObserver
   BOOL pageContextDetached =
       ios::provider::GetCurrentPageContextAttachmentState() ==
       ios::provider::GeminiPageContextAttachmentState::kDetached;
-  if (!geminiTabHelper || pageContextDetached || _activePageContextIneligible ||
+  if (_stateManager.zeroStateSuggestionChipsSuppressed || !geminiTabHelper ||
+      pageContextDetached || _activePageContextIneligible ||
       ![self isPageContextEligibleForTabHelper:geminiTabHelper] ||
-      ![self shouldShowSuggestionChipsForEntryPoint:startupState.entryPoint]) {
+      !geminiTabHelper->ShouldShowSuggestionChips()) {
     [self setZeroStateSuggestions:@[]];
     return;
   }
@@ -345,7 +387,33 @@ class GeminiContainerMediatorTabHelperObserver
          IsAppSwitcherAISummarizationEnabled();
 }
 
-- (void)connect {
+- (void)prepareForPresentation {
+  [self cancelPendingPresentation];
+
+  if (!IsAutoSubmitStartupState(self.startupState)) {
+    [self notifyReadyForPresentationWithPageContext:nil];
+    return;
+  }
+
+  GeminiTabHelper* tabHelper = [self activeTabHelper];
+  if (!tabHelper) {
+    // Cannot present if there is no active WebState or tab helper.
+    return;
+  }
+  [self attachWebStateListObserver];
+  __weak __typeof(self) weakSelf = self;
+  _pendingPresentation.Reset(base::BindRepeating(
+      [](__typeof(self) strongSelf, GeminiPageContext* pageContext) {
+        [strongSelf notifyReadyForPresentationWithPageContext:pageContext];
+      },
+      weakSelf));
+  _pendingPresentationTimer.Start(
+      FROM_HERE, kAutoSubmitPageContextTimeout,
+      base::BindOnce(_pendingPresentation.callback(), nil));
+  tabHelper->GeneratePageContext(_pendingPresentation.callback());
+}
+
+- (void)didPresentContainer {
   if (_actorService) {
     _actorService->AddTaskLifecycleObserver(self);
   }
@@ -353,7 +421,14 @@ class GeminiContainerMediatorTabHelperObserver
   [_lensOverlayStateNotifier addObserver:self];
   [self updateSharedTabsForActiveWebState];
   [self setupInitialUIState];
-  [self requestActivePageContextGeneration];
+  // Request full page context generation, which will update the container once
+  // it's available. Skipped when the container is invoked with an already
+  // generated `_initialPageContext`, since a regeneration right after the
+  // invocation would race the auto-submitted prompt.
+  if (!_initialPageContext) {
+    [self requestActivePageContextGeneration];
+  }
+  _initialPageContext = nil;
   [self onFloatyInvoked];
 }
 
@@ -365,6 +440,7 @@ class GeminiContainerMediatorTabHelperObserver
   if (IsIOSGeminiBottomSheetMigrationEnabled()) {
     [_sessionMetricsManager sessionDismissed];
   }
+  [_gatewayManager.sessionHandler recordSessionDismissed];
 
   feature_engagement::Tracker* tracker =
       _profile ? feature_engagement::TrackerFactory::GetForProfile(_profile)
@@ -378,7 +454,12 @@ class GeminiContainerMediatorTabHelperObserver
       tracker->Dismissed(feature_engagement::kIPHiOSGeminiLiveNewBadgeFeature);
       _hasTriggeredGeminiLiveNewBadge = NO;
     }
+    if (_hasShownWhatCanGeminiDoSuggestion) {
+      tracker->NotifyEvent(
+          feature_engagement::events::kIOSGeminiWhatCanGeminiDoTriggered);
+    }
   }
+  _hasShownWhatCanGeminiDoSuggestion = NO;
 
   [self cancelPageContextGeneration];
   [_stateManager reset];
@@ -393,6 +474,8 @@ class GeminiContainerMediatorTabHelperObserver
 }
 
 - (void)disconnect {
+  [self cancelPendingPresentation];
+  _initialPageContext = nil;
   [self onFloatyDismiss];
 
   if (_actorService) {
@@ -400,6 +483,8 @@ class GeminiContainerMediatorTabHelperObserver
     _actorService = nullptr;
   }
   _actuationTaskId.reset();
+  [_actuationTaskStore disconnect];
+  _actuationTaskStore = nil;
   [_tabGridState removeObserver:self];
   _tabGridState = nil;
   [_lensOverlayStateNotifier removeObserver:self];
@@ -410,10 +495,11 @@ class GeminiContainerMediatorTabHelperObserver
   _eventHandler = nullptr;
   _containerHandler = nil;
   _geminiHandler = nil;
-  _sharedTabsDelegate = nullptr;
+  _sharedTabsManager = nullptr;
   _sessionMetricsManager = nil;
   self.fullscreenHandler = nil;
   _fullscreenController = nullptr;
+  self.snackbarHandler = nil;
   _consumer = nil;
   _webStateList = nullptr;
   _prefObserverBridge.reset();
@@ -433,6 +519,12 @@ class GeminiContainerMediatorTabHelperObserver
   }
   _startupState = startupState;
   gemini::EntryPoint entryPoint = startupState.entryPoint;
+
+  // TODO(crbug.com/590866607): Revisit updating entry-point suggestion chip
+  // suppression on `_stateManager` right before fetching zero-state
+  // suggestions.
+  [_stateManager updateSuggestionChipsSuppressionForEntryPoint:entryPoint];
+  [self fetchZeroStateSuggestions];
 
   [self updateSharedTabsForActiveWebState];
 
@@ -463,7 +555,9 @@ class GeminiContainerMediatorTabHelperObserver
     ios::provider::ShowAccountSnackbar();
   }
 
-  if (IsIOSGeminiBottomSheetMigrationEnabled()) {
+  if (!IsAutoSubmitStartupState(startupState) &&
+      IsIOSGeminiBottomSheetMigrationEnabled()) {
+    [self exitFullscreen];
     // Assumes it's minimized.
     [_containerHandler animateAssistantContainerToDetent:kMedium];
   }
@@ -502,11 +596,17 @@ class GeminiContainerMediatorTabHelperObserver
   }
   // TODO(crbug.com/565875367): Track multiple concurrent tasks.
   _actuationTaskId = taskID;
+  [_actuationTaskStore disconnect];
+  _actuationTaskStore =
+      [[GeminiActorTaskStore alloc] initWithTaskID:taskID
+                                      actorService:_actorService];
   // Actuation must be active before the worklog starts, otherwise its initial
   // height updates are ignored by `containerDidChangeActuationHeight:`.
   [self setActuationActive:YES];
   [self.delegate geminiContainerMediator:self
-             didStartActuationTaskWithID:taskID];
+             didStartActuationTaskWithID:taskID
+                              dataSource:_actuationTaskStore
+                           actionHandler:_actuationTaskStore];
 }
 
 - (void)actorServiceDidStopTaskWithID:(actor::ActorTaskId)taskID
@@ -521,15 +621,26 @@ class GeminiContainerMediatorTabHelperObserver
   [self.delegate geminiContainerMediator:self
               didStopActuationTaskWithID:taskID];
   _actuationTaskId.reset();
+  [_actuationTaskStore disconnect];
+  _actuationTaskStore = nil;
 }
 
 #pragma mark - AssistantContainerDelegate
 
 - (void)assistantContainerDidUpdateDetentHeights:
     (AssistantContainerViewController*)container {
+  // The large detent height changes with the container size (e.g. rotation),
+  // so re-apply the no-suggestions minimum.
+  NSInteger largeDetentHeight = [container heightForDetent:kLarge];
+  if (largeDetentHeight != _lastLargeDetentHeight) {
+    _lastLargeDetentHeight = largeDetentHeight;
+    [self updateZeroStateMediumDetentHeight];
+  }
+
   if (_stateManager.currentUIState.actuating) {
     return;
   }
+
   NSInteger collapsedHeight = [container heightForDetent:kMinimized];
   NSInteger extendedHeight = [container heightForDetent:kMedium];
 
@@ -609,6 +720,15 @@ class GeminiContainerMediatorTabHelperObserver
   }
 
   [_stateManager transitionToProcessingStatus:processingStatus error:error];
+
+  if (IsIOSGeminiBottomSheetMigrationEnabled() &&
+      [_stateManager isInGeminiLiveMode] &&
+      processingStatus == GeminiClientMode::kDormant) {
+    // Always switch to chat mode when receiving dormant status while in Live
+    // mode, even if `dormantReason` is `kUnknown`.
+    [self handleLiveDormantReason:dormantReason];
+  }
+
   [self updatePageContextForLiveProcessingStatus:processingStatus];
 }
 
@@ -661,8 +781,10 @@ class GeminiContainerMediatorTabHelperObserver
     return;
   }
 
-  [self fetchZeroStateSuggestions:_startupState];
+  // Update `_stateManager` before fetching so zero state is visible and
+  // entry-point suggestion chip suppression is cleared first.
   [_stateManager handleNewChat];
+  [self fetchZeroStateSuggestions];
 }
 
 - (void)responseCancelledWithReason:(GeminiCancelType)reason {
@@ -684,6 +806,11 @@ class GeminiContainerMediatorTabHelperObserver
 - (void)didFinishLoadingConversationWithID:(NSString*)conversationID
                                      error:(NSError*)error {
   [_stateManager didFinishLoadingConversationWithID:conversationID error:error];
+  // Loading failures fall back to zero state in `_stateManager`, so fetch
+  // suggestions that were skipped while loading the previous conversation.
+  if (error) {
+    [self fetchZeroStateSuggestions];
+  }
 }
 
 - (void)inputPlateDidChangePageContextAttachment:(BOOL)isAttached {
@@ -694,25 +821,48 @@ class GeminiContainerMediatorTabHelperObserver
   [self updateZeroStateMediumDetentHeight];
 }
 
+- (void)didPresentDiscoveryBannerWithType:
+            (ios::provider::GeminiDiscoveryBannerType)bannerType
+                           conversationID:(NSString*)conversationID {
+  if (bannerType !=
+      ios::provider::GeminiDiscoveryBannerType::kPersonalization) {
+    return;
+  }
+  [_stateManager handlePersonalizationNoticeVisibilityChanged:YES];
+  [self setZeroStateSuggestions:@[]];
+}
+
+- (void)didDismissDiscoveryBannerWithType:
+            (ios::provider::GeminiDiscoveryBannerType)bannerType
+                           conversationID:(NSString*)conversationID {
+  if (bannerType !=
+          ios::provider::GeminiDiscoveryBannerType::kPersonalization ||
+      !_stateManager.zeroStateSuggestionChipsSuppressed) {
+    return;
+  }
+  [_stateManager handlePersonalizationNoticeVisibilityChanged:NO];
+  [self fetchZeroStateSuggestions];
+}
+
 - (void)didRequestToDetachTabWithID:(NSString*)tabID {
-  if (_sharedTabsDelegate) {
-    _sharedTabsDelegate->DetachTabWithID(tabID);
+  if (_sharedTabsManager) {
+    _sharedTabsManager->DetachTabWithID(tabID);
   }
 }
 
 - (void)didAttachTabWithID:(NSString*)tabID {
-  if (_sharedTabsDelegate) {
-    _sharedTabsDelegate->UpdateLocalTabAttachmentState(
+  if (_sharedTabsManager) {
+    _sharedTabsManager->UpdateLocalTabAttachmentState(
         tabID, ios::provider::GeminiPageContextAttachmentState::kAttached);
   }
   if ([self isActiveTabID:tabID]) {
-    [self fetchZeroStateSuggestions:_startupState];
+    [self fetchZeroStateSuggestions];
   }
 }
 
 - (void)didDetachTabWithID:(NSString*)tabID {
-  if (_sharedTabsDelegate) {
-    _sharedTabsDelegate->UpdateLocalTabAttachmentState(
+  if (_sharedTabsManager) {
+    _sharedTabsManager->UpdateLocalTabAttachmentState(
         tabID, ios::provider::GeminiPageContextAttachmentState::kDetached);
   }
   if ([self isActiveTabID:tabID]) {
@@ -721,12 +871,12 @@ class GeminiContainerMediatorTabHelperObserver
 }
 
 - (NSUInteger)attachedTabsCount {
-  return _sharedTabsDelegate ? _sharedTabsDelegate->SharedTabsCount() : 0;
+  return _sharedTabsManager ? _sharedTabsManager->SharedTabsCount() : 0;
 }
 
 - (BOOL)isMultiTabUsed {
-  return _sharedTabsDelegate &&
-         _sharedTabsDelegate->GetInactiveSharedTabs().count > 0;
+  return _sharedTabsManager &&
+         _sharedTabsManager->GetInactiveSharedTabs().count > 0;
 }
 
 - (void)setActuationActive:(BOOL)actuationActive {
@@ -772,6 +922,10 @@ class GeminiContainerMediatorTabHelperObserver
   return identity.userGivenName;
 }
 
+- (void)zeroStateContentSizeDidChange {
+  [self updateZeroStateMediumDetentHeight];
+}
+
 #pragma mark - Private
 
 - (void)applyUserPrefsToPageContext:(GeminiPageContext*)geminiPageContext {
@@ -787,14 +941,6 @@ class GeminiContainerMediatorTabHelperObserver
     geminiPageContext.geminiPageContextAttachmentState =
         ios::provider::GeminiPageContextAttachmentState::kAttached;
   }
-}
-
-// Creates and returns the GeminiConfiguration for the active web state, using
-// its partial page context.
-- (GeminiConfiguration*)createGeminiConfigurationForActiveWebState:
-    (GeminiStartupState*)startupState {
-  return [self createGeminiConfigurationForActiveWebState:startupState
-                                              pageContext:nil];
 }
 
 - (GeminiConfiguration*)
@@ -873,6 +1019,8 @@ class GeminiContainerMediatorTabHelperObserver
 
 - (void)didChangeUIState:(GeminiContainerUIState)containerUIState {
   [self.consumer updateZeroStateVisibility:containerUIState.zeroStateVisible];
+  [self.consumer setHasPadding:(containerUIState.detent !=
+                                AssistantContainerDetent::kMinimized)];
   [self updateWorklogDisplayModeForUIState:containerUIState];
   [self.consumer setActuationActive:containerUIState.actuating];
 
@@ -904,6 +1052,10 @@ class GeminiContainerMediatorTabHelperObserver
       animateAssistantContainerToDetent:AssistantContainerDetent::kLarge
                                duration:duration
                                   curve:curve];
+}
+
+- (void)keyboardDidHide {
+  [self updateZeroStateMediumDetentHeight];
 }
 
 - (void)containerDidChangeActuationHeight:(CGFloat)height {
@@ -976,10 +1128,13 @@ class GeminiContainerMediatorTabHelperObserver
   }
   ++_zeroStateSuggestionsRequestID;
   [self.zeroStateConsumer setZeroStateSuggestions:suggestions];
-  if (suggestions && suggestions.count == 0) {
-    [self resetZeroStateMediumDetentHeight];
-  } else {
-    [self updateZeroStateMediumDetentHeight];
+  [self updateZeroStateMediumDetentHeight];
+
+  for (ZeroStateSuggestion* suggestion in suggestions) {
+    if (suggestion.type == gemini::InputType::kWhatCanGeminiDo) {
+      _hasShownWhatCanGeminiDoSuggestion = YES;
+      break;
+    }
   }
 }
 
@@ -998,19 +1153,9 @@ class GeminiContainerMediatorTabHelperObserver
                                                  tabHelper->GetClientId())];
 }
 
-// Resets the medium detent height of the assistant container to its default
-// when in zero state. Used when suggestions are hidden since the remaining
-// content is too short for a content-sized detent.
-- (void)resetZeroStateMediumDetentHeight {
-  if (!_stateManager.currentUIState.zeroStateVisible ||
-      !IsIOSGeminiBottomSheetMigrationEnabled()) {
-    return;
-  }
-  [self.containerHandler setAssistantContainerMediumDetentHeight:std::nullopt];
-}
-
 // Updates the medium detent height of the assistant container to match the
-// consumer's content height when in zero state.
+// consumer's content height when in zero state. The minimum height is equal
+// to half of the full detent height
 - (void)updateZeroStateMediumDetentHeight {
   if (!_stateManager.currentUIState.zeroStateVisible ||
       !IsIOSGeminiBottomSheetMigrationEnabled()) {
@@ -1018,8 +1163,12 @@ class GeminiContainerMediatorTabHelperObserver
   }
   CGFloat contentHeight = [self.consumer contentHeight];
   if (contentHeight > 0) {
-    [self.containerHandler
-        setAssistantContainerMediumDetentHeight:ceil(contentHeight)];
+    // TODO(crbug.com/588419256): Make this calculation in the assistant
+    // container
+    NSInteger height =
+        ceil(std::max(contentHeight,
+                      _lastLargeDetentHeight * kMinZeroStateDetentHeightRatio));
+    [self.containerHandler setAssistantContainerMediumDetentHeight:height];
   }
 }
 
@@ -1046,10 +1195,32 @@ class GeminiContainerMediatorTabHelperObserver
   }
 }
 
+// Stores `pageContext` for initial UI setup, exits fullscreen, and notifies the
+// delegate that the mediator is ready for the container to be presented.
+- (void)notifyReadyForPresentationWithPageContext:
+    (GeminiPageContext*)pageContext {
+  // Stop the fallback timer if `GeneratePageContext` finished first, and
+  // invalidate `_pendingPresentation` so neither a late completion after
+  // timeout nor subsequent invocations of the repeating callback can trigger a
+  // duplicate presentation.
+  [self cancelPendingPresentation];
+  _initialPageContext = pageContext;
+  [self exitFullscreen];
+  [self.delegate geminiContainerMediatorReadyForPresentation:self];
+}
+
+// Cancels any pending auto-submit presentation.
+- (void)cancelPendingPresentation {
+  _pendingPresentationTimer.Stop();
+  _pendingPresentation.Cancel();
+}
+
 // Sets up the initial UI state for the container.
 - (void)setupInitialUIState {
+  GeminiStartupState* startupState = self.startupState;
   GeminiConfiguration* config =
-      [self createGeminiConfigurationForActiveWebState:_startupState];
+      [self createGeminiConfigurationForActiveWebState:startupState
+                                           pageContext:_initialPageContext];
   if (!config) {
     return;
   }
@@ -1058,12 +1229,29 @@ class GeminiContainerMediatorTabHelperObserver
       ios::provider::GetFloatyViewControllerWithConfiguration(config);
   [self.consumer setGeminiViewController:geminiViewController];
 
-  [self fetchZeroStateSuggestions:_startupState];
+  if (startupState) {
+    [_stateManager
+        updateSuggestionChipsSuppressionForEntryPoint:startupState.entryPoint];
+  }
 
   [self.containerHandler setAssistantContainerLargestUndimmedDetent:
                              AssistantContainerDetent::kMinimized];
-  [_stateManager
-      setupInitialUIStateWithConversation:config.serverID.length > 0];
+  if (IsIOSGeminiBottomSheetMigrationEnabled()) {
+    BOOL isAutoSubmit = IsAutoSubmitStartupState(startupState);
+    [_sessionMetricsManager
+        setInitialDetent:isAutoSubmit ? kMinimized : kMedium];
+    if (isAutoSubmit) {
+      [_stateManager setupInitialUIStateForAutoSubmit];
+    } else {
+      [_stateManager
+          setupInitialUIStateWithConversation:config.serverID.length > 0];
+    }
+  } else {
+    [_stateManager
+        setupInitialUIStateWithConversation:config.serverID.length > 0];
+  }
+
+  [self fetchZeroStateSuggestions];
 
   // In initial zero state the view shouldn't be focused for input.
   [self.consumer dismissKeyboard];
@@ -1136,13 +1324,13 @@ class GeminiContainerMediatorTabHelperObserver
 
 - (void)propagatePageContext:(GeminiPageContext*)pageContext {
   [self updatePageContextState:pageContext];
-  if (_sharedTabsDelegate) {
-    _sharedTabsDelegate->SaveActivePageContextToSharedTabs(pageContext);
+  if (_sharedTabsManager) {
+    _sharedTabsManager->SaveActivePageContextToSharedTabs(pageContext);
   }
 
   ios::provider::UpdateActivePageContext(
       pageContext,
-      _sharedTabsDelegate ? _sharedTabsDelegate->GetInactiveSharedTabs() : nil);
+      _sharedTabsManager ? _sharedTabsManager->GetInactiveSharedTabs() : nil);
 
   // Some pages are only known to be ineligible once their page context is
   // computed (e.g. protected pages). Suggestions are refetched only when the
@@ -1152,8 +1340,8 @@ class GeminiContainerMediatorTabHelperObserver
       pageContext.geminiPageContextComputationState);
   if (_activePageContextIneligible) {
     [self setZeroStateSuggestions:@[]];
-  } else if (wasIneligible && _stateManager.currentUIState.zeroStateVisible) {
-    [self fetchZeroStateSuggestions:_startupState];
+  } else if (wasIneligible) {
+    [self fetchZeroStateSuggestions];
   }
 }
 
@@ -1171,13 +1359,20 @@ class GeminiContainerMediatorTabHelperObserver
 - (void)updateSharedTabsForActiveWebState {
   web::WebState* activeWebState =
       _webStateList ? _webStateList->GetActiveWebState() : nullptr;
-  if (activeWebState && _sharedTabsDelegate) {
-    _sharedTabsDelegate->UpdateSharedTabsForActiveWebState(activeWebState);
+  if (activeWebState && _sharedTabsManager) {
+    _sharedTabsManager->UpdateSharedTabsForActiveWebState(activeWebState);
   }
 }
 
 - (void)onActiveWebStateChanged:(web::WebState*)oldActive
                       newActive:(web::WebState*)newActive {
+  if (!_pendingPresentation.IsCancelled()) {
+    // Drop any pending presentation tied to `oldActive` so an auto-submitted
+    // prompt isn't sent against a newly activated tab.
+    [self cancelPendingPresentation];
+    [self.geminiHandler dismissGeminiFlowWithCompletion:nil];
+    return;
+  }
   if (oldActive && newActive && oldActive != newActive) {
     [_sessionMetricsManager activeTabSwitched];
   }
@@ -1189,17 +1384,15 @@ class GeminiContainerMediatorTabHelperObserver
   }
 
   if (newActive) {
-    if (_sharedTabsDelegate) {
-      _sharedTabsDelegate->UpdateSharedTabsForActiveWebState(newActive);
+    if (_sharedTabsManager) {
+      _sharedTabsManager->UpdateSharedTabsForActiveWebState(newActive);
     }
     GeminiTabHelper* newTabHelper = GeminiTabHelper::FromWebState(newActive);
     if (newTabHelper && _tabHelperObserver) {
       newTabHelper->AddObserver(_tabHelperObserver.get());
       [self onPageContextUpdated:newActive];
     }
-    if (_stateManager.currentUIState.zeroStateVisible) {
-      [self fetchZeroStateSuggestions:_startupState];
-    }
+    [self fetchZeroStateSuggestions];
   }
 }
 
@@ -1238,26 +1431,29 @@ class GeminiContainerMediatorTabHelperObserver
   }
 
   [self updateFloatyWithPartialPageContext];
-  if (_stateManager.currentUIState.zeroStateVisible) {
-    [self fetchZeroStateSuggestions:_startupState];
-  }
+  [self fetchZeroStateSuggestions];
 }
 
 - (void)onWebStateListDestroyed {
   _webStateList = nullptr;
 }
 
-- (void)attachObservers {
+- (void)attachWebStateListObserver {
   if (!_webStateList || _webStateListObserver) {
     return;
-  }
-  if (!_tabHelperObserver) {
-    _tabHelperObserver =
-        std::make_unique<GeminiContainerMediatorTabHelperObserver>(self);
   }
   _webStateListObserver =
       std::make_unique<GeminiContainerMediatorWebStateListObserver>(self);
   _webStateList->AddObserver(_webStateListObserver.get());
+}
+
+- (void)attachObservers {
+  if (!_webStateList || _tabHelperObserver) {
+    return;
+  }
+  [self attachWebStateListObserver];
+  _tabHelperObserver =
+      std::make_unique<GeminiContainerMediatorTabHelperObserver>(self);
   if (GeminiTabHelper* activeTabHelper = [self activeTabHelper]) {
     activeTabHelper->AddObserver(_tabHelperObserver.get());
   }
@@ -1295,6 +1491,20 @@ class GeminiContainerMediatorTabHelperObserver
 }
 
 #pragma mark - Gemini Live
+
+// Handles a dormant status event for an active Live session.
+- (void)handleLiveDormantReason:(GeminiDormantReason)dormantReason {
+  [self exitFullscreen];
+  ios::provider::SwitchToMode(GeminiViewMode::kFloaty, /*animated=*/true);
+
+  std::optional<int> messageID =
+      gemini::GetLiveDormantSnackbarMessageId(dormantReason);
+  if (messageID.has_value() && self.snackbarHandler) {
+    SnackbarMessage* message = [[SnackbarMessage alloc]
+        initWithTitle:l10n_util::GetNSString(*messageID)];
+    [self.snackbarHandler showSnackbarMessage:message];
+  }
+}
 
 // Updates page context for Gemini Live based on `processingStatus` changes.
 - (void)updatePageContextForLiveProcessingStatus:

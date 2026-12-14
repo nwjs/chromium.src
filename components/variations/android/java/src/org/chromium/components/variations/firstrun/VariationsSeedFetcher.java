@@ -15,6 +15,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 
 import org.chromium.base.CommandLine;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.FileUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
@@ -84,11 +85,16 @@ public class VariationsSeedFetcher {
                     }\
                     """);
 
-    @IntDef({VariationsPlatform.ANDROID, VariationsPlatform.ANDROID_WEBVIEW})
+    @IntDef({
+        VariationsPlatform.ANDROID,
+        VariationsPlatform.ANDROID_WEBVIEW,
+        VariationsPlatform.ANDROID_DESKTOP
+    })
     @Retention(RetentionPolicy.SOURCE)
     public @interface VariationsPlatform {
         int ANDROID = 0;
         int ANDROID_WEBVIEW = 1;
+        int ANDROID_DESKTOP = 2;
     }
 
     private static final String DEFAULT_VARIATIONS_SERVER_URL =
@@ -271,6 +277,9 @@ public class VariationsSeedFetcher {
         if (params.mChannel != null && !params.mChannel.isEmpty()) {
             urlString += "&channel=" + params.mChannel;
         }
+        if (params.mCorpus != null && !params.mCorpus.isEmpty()) {
+            urlString += "&corpus=" + params.mCorpus;
+        }
 
         return urlString;
     }
@@ -286,6 +295,7 @@ public class VariationsSeedFetcher {
         if (forcedPlatform != null) {
             if (Arrays.asList(
                             "android",
+                            "android_desktop",
                             "android_webview",
                             "chromeos",
                             "fuchsia",
@@ -303,6 +313,8 @@ public class VariationsSeedFetcher {
                 return "android";
             case VariationsPlatform.ANDROID_WEBVIEW:
                 return "android_webview";
+            case VariationsPlatform.ANDROID_DESKTOP:
+                return "android_desktop";
             default:
                 assert false;
                 return "";
@@ -316,6 +328,7 @@ public class VariationsSeedFetcher {
         private final @Nullable String mMilestone;
         private @Nullable String mChannel;
         private final boolean mIsFastFetchMode;
+        private final @Nullable String mCorpus;
 
         // This is added as a convenience for using Mockito.
         @Override
@@ -327,12 +340,14 @@ public class VariationsSeedFetcher {
                     && getIsFastFetchMode() == castObj.getIsFastFetchMode()
                     && Objects.equals(getMilestone(), castObj.getMilestone())
                     && Objects.equals(getRestrictMode(), castObj.getRestrictMode())
-                    && Objects.equals(getChannel(), castObj.getChannel());
+                    && Objects.equals(getChannel(), castObj.getChannel())
+                    && Objects.equals(getCorpus(), castObj.getCorpus());
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(mPlatform, mRestrictMode, mMilestone, mChannel, mIsFastFetchMode);
+            return Objects.hash(
+                    mPlatform, mRestrictMode, mMilestone, mChannel, mIsFastFetchMode, mCorpus);
         }
 
         private SeedFetchParameters(
@@ -340,12 +355,14 @@ public class VariationsSeedFetcher {
                 @Nullable String restrictMode,
                 @Nullable String milestone,
                 @Nullable String channel,
-                boolean isFastFetchMode) {
+                boolean isFastFetchMode,
+                @Nullable String corpus) {
             this.mPlatform = platform;
             this.mRestrictMode = restrictMode;
             this.mMilestone = milestone;
             this.mChannel = channel;
             this.mIsFastFetchMode = isFastFetchMode;
+            this.mCorpus = corpus;
         }
 
         /** Builder class for {@link SeedFetchParameters}. */
@@ -355,6 +372,7 @@ public class VariationsSeedFetcher {
             private @Nullable String mMilestone;
             private @Nullable String mChannel;
             private boolean mIsFastFetchMode;
+            private @Nullable String mCorpus;
 
             private Builder() {
                 this.mPlatform = VariationsPlatform.ANDROID;
@@ -363,7 +381,7 @@ public class VariationsSeedFetcher {
 
             public SeedFetchParameters build() {
                 return new SeedFetchParameters(
-                        mPlatform, mRestrictMode, mMilestone, mChannel, mIsFastFetchMode);
+                        mPlatform, mRestrictMode, mMilestone, mChannel, mIsFastFetchMode, mCorpus);
             }
 
             public static Builder newBuilder() {
@@ -394,6 +412,11 @@ public class VariationsSeedFetcher {
                 this.mIsFastFetchMode = isFastFetchMode;
                 return this;
             }
+
+            public Builder setCorpus(@Nullable String corpus) {
+                this.mCorpus = corpus;
+                return this;
+            }
         }
 
         // Getters
@@ -415,6 +438,10 @@ public class VariationsSeedFetcher {
 
         public boolean getIsFastFetchMode() {
             return mIsFastFetchMode;
+        }
+
+        public @Nullable String getCorpus() {
+            return mCorpus;
         }
     }
 
@@ -546,9 +573,17 @@ public class VariationsSeedFetcher {
                 return;
             }
 
+            // Use DeviceInfo.isDesktop() to determine the platform to fetch a seed for, since the
+            // variations platform is a device-level OS property rather than a dynamic UI
+            // affordance (crbug.com/567605929).
+            @VariationsPlatform
+            int platform =
+                    DeviceInfo.isDesktop() // nocheck
+                            ? VariationsPlatform.ANDROID_DESKTOP
+                            : VariationsPlatform.ANDROID;
             SeedFetchParameters params =
                     SeedFetchParameters.Builder.newBuilder()
-                            .setPlatform(VariationsSeedFetcher.VariationsPlatform.ANDROID)
+                            .setPlatform(platform)
                             .setRestrictMode(null)
                             .setMilestone(milestone)
                             .setChannel(channel)

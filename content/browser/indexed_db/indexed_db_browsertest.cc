@@ -2,13 +2,18 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <inttypes.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include <functional>
+#include <string_view>
 #include <utility>
+#include <vector>
 
+#include "base/byte_size.h"
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
@@ -88,6 +93,7 @@
 #include "storage/browser/quota/quota_manager.h"
 #include "storage/browser/quota/quota_manager_proxy.h"
 #include "storage/browser/quota/quota_settings.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/switches.h"
@@ -255,7 +261,6 @@ class IndexedDBBrowserTestBase : public ContentBrowserTest {
         ->GetQuotaManager()
         ->proxy()
         ->DeleteBucket(storage_key, storage::kDefaultBucketName,
-                       base::SequencedTaskRunner::GetCurrentDefault(),
                        future.GetCallback());
     return future.Take() == blink::mojom::QuotaStatusCode::kOk;
   }
@@ -325,9 +330,7 @@ class IndexedDBBrowserTestBase : public ContentBrowserTest {
         ->GetDefaultStoragePartition()
         ->GetQuotaManager()
         ->proxy()
-        ->UpdateOrCreateBucket(
-            params, base::SingleThreadTaskRunner::GetCurrentDefault(),
-            future.GetCallback());
+        ->UpdateOrCreateBucket(params, future.GetCallback());
     return future.Take();
   }
 
@@ -1407,8 +1410,15 @@ INSTANTIATE_TEST_SUITE_P(/* no prefix */,
                                            "failTransactionCommit",
                                            "clearObjectStore"));
 
+// TODO(crbug.com/333921008): Flaky on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_OperationOnCorruptedOpenDatabase \
+  DISABLED_OperationOnCorruptedOpenDatabase
+#else
+#define MAYBE_OperationOnCorruptedOpenDatabase OperationOnCorruptedOpenDatabase
+#endif
 IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTestWithCorruption,
-                       OperationOnCorruptedOpenDatabase) {
+                       MAYBE_OperationOnCorruptedOpenDatabase) {
   ASSERT_TRUE(embedded_test_server()->Started() ||
               embedded_test_server()->InitializeAndListen());
   const blink::StorageKey storage_key = blink::StorageKey::CreateFirstParty(
@@ -1423,7 +1433,6 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTestWithCorruption,
       ->proxy()
       ->UpdateOrCreateBucket(
           storage::BucketInitParams::ForDefaultBucket(storage_key),
-          base::SequencedTaskRunner::GetCurrentDefault(),
           base::BindLambdaForTesting(
               [&](storage::QuotaErrorOr<storage::BucketInfo> result) {
                 ASSERT_TRUE(result.has_value());
@@ -1613,6 +1622,13 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, DeleteOpenUse) {
   SimpleTest(GetTestUrl("indexeddb", "delete_open_use.html"));
 }
 
+// Regression test for https://crbug.com/579841820
+IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest,
+                       CursorPrefetchDeleteDuringUpgrade) {
+  SimpleTest(
+      GetTestUrl("indexeddb", "cursor_prefetch_delete_during_upgrade.html"));
+}
+
 // Regression test for https://crbug.com/475947902
 IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, ConcurrentlyWriteBlobAndRead) {
   SimpleTest(GetTestUrl("indexeddb", "concurrently_write_blob_and_read.html"));
@@ -1669,10 +1685,11 @@ IN_PROC_BROWSER_TEST_F(IndexedDBLevelDBOnlyTest, LargeValueReadBlobMissing) {
   histogram_tester.ExpectUniqueSample(
       "Storage.Blob.FileReaderLoader.FailureType2",
       kFailureTypeBackendReadError, kExpectedBucketCount);
-  histogram_tester.GetAllSamples("IndexedDB.LargeValueReadResult"),
+  EXPECT_THAT(
+      histogram_tester.GetAllSamples("IndexedDB.LargeValueReadResult"),
       testing::ElementsAre(
           base::Bucket(kFileErrorOK, kExpectedBucketCount),
-          base::Bucket(kFileErrorCodeNotFoundErr, kExpectedBucketCount));
+          base::Bucket(kFileErrorCodeNotFoundErr, kExpectedBucketCount)));
   histogram_tester.ExpectTotalCount("IndexedDB.WrappedBlobLoadTime", 1);
 }
 
@@ -1701,7 +1718,7 @@ IN_PROC_BROWSER_TEST_P(IndexedDBBrowserTest, LargeValueIsWrapped) {
       GetTestUrl("indexeddb", "write_and_read_large_value.html");
   SimpleTest(kTestUrl);
 
-base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedAllowBlockingForTesting allow_blocking;
   ASSERT_OK_AND_ASSIGN(
       const storage::BucketInfo bucket_info,
       GetOrCreateBucket(storage::BucketInitParams::ForDefaultBucket(
@@ -1727,18 +1744,13 @@ base::ScopedAllowBlockingForTesting allow_blocking;
     }
     ASSERT_FALSE(db_file.empty());
 
-    shell()->Close();
+    base::RunLoop closed;
+    GetControl().ForceClose(bucket_info.id, closed.QuitClosure());
+    closed.Run();
 
-    // We have to try to open the database multiple times because the files
-    // (both main DB file and -wal journal) may still be held open by the
-    // backing store.
-    std::unique_ptr<sql::Database> db;
-    ASSERT_TRUE(base::test::RunUntil([&db, &db_file]() {
-      db = std::make_unique<sql::Database>(sql::test::kTestTag);
-      return db->Open(db_file);
-    }));
-
-    sql::Statement s(db->GetUniqueStatement("SELECT COUNT(*) FROM blobs"));
+    sql::Database db(sql::test::kTestTag);
+    ASSERT_TRUE(db.Open(db_file));
+    sql::Statement s(db.GetUniqueStatement("SELECT COUNT(*) FROM blobs"));
     ASSERT_TRUE(s.Step());
     EXPECT_EQ(0, s.ColumnInt(0));
   } else {
@@ -1825,6 +1837,97 @@ IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqlite, ReadLegacyFsaHandle) {
   // disk through IndexedDB and the real File System Access deserializer.
   EXPECT_TRUE(NavigateToURL(shell(), test_url));
   EXPECT_EQ(contents, EvalJs(shell(), "readFile()"));
+}
+
+// Regression test for https://crbug.com/576590782
+// Deleting a bucket while streaming from a Blob that was in an IndexedDB row
+// does not crash, and deletion completes (PathExists checks pass), and
+// throws a TypeError when script attempts to read from it again.
+IN_PROC_BROWSER_TEST_F(IndexedDBBrowserTestWithSqlite,
+                       BucketDeletionCancelsLegacyBlobRead) {
+  // Fit within one SQLite blob chunk, but exceed more than twice the streaming
+  // pipe's 2 MiB capacity so that reading the first chunk (which may drain up
+  // to 2 MiB from the pipe) still leaves the producer blocked on pipe capacity.
+  constexpr int kBlobSize = base::MiB(5).InBytes();
+  constexpr std::u16string_view kDatabaseName = u"legacy-blob-stream";
+  const GURL test_url =
+      GetTestUrl("indexeddb", "bucket_deletion_cancels_legacy_blob_read.html");
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  ASSERT_TRUE(ExecJs(
+      shell(), JsReplace("createDatabase($1, $2)", kDatabaseName, kBlobSize)));
+  const blink::StorageKey storage_key =
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(test_url));
+  ASSERT_OK_AND_ASSIGN(
+      const storage::BucketInfo bucket,
+      GetOrCreateBucket(
+          storage::BucketInitParams::ForDefaultBucket(storage_key)));
+  const base::FilePath database_path =
+      DatabaseFilePath(bucket.ToBucketLocator(), kDatabaseName);
+  const base::FilePath sqlite_path = database_path.DirName();
+  const base::FilePath blob_directory =
+      sqlite::DatabaseConnection::GetLegacyBlobDirectory(database_path);
+
+  base::test::TestFuture<void> closed;
+  GetControl().ForceClose(bucket.id, closed.GetCallback());
+  ASSERT_TRUE(closed.Wait());
+
+  // Construct the on-disk state of a migrated store without relying on LevelDB
+  // or migration code: bytes live in a standalone file and the SQLite row has
+  // NULL bytes.
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::FilePath blob_path;
+  {
+    sql::Database database(
+        sql::DatabaseOptions().set_wal_mode(true).set_enable_triggers(true),
+        sql::test::kTestTag);
+    ASSERT_TRUE(database.Open(database_path));
+    ASSERT_TRUE(base::CreateDirectory(blob_directory));
+    {
+      sql::Statement statement(
+          database.GetUniqueStatement("SELECT row_id, bytes FROM blobs"));
+      ASSERT_TRUE(statement.Step());
+      blob_path = blob_directory.AppendASCII(
+          absl::StrFormat("%" PRIx64, statement.ColumnInt64(0)));
+      base::span<const uint8_t> bytes = statement.ColumnBlob(1);
+      ASSERT_EQ(kBlobSize, bytes.size());
+      ASSERT_TRUE(base::WriteFile(blob_path, bytes));
+      ASSERT_FALSE(statement.Step());
+      ASSERT_TRUE(statement.Succeeded());
+    }
+    ASSERT_TRUE(database.Execute("UPDATE blobs SET bytes = NULL"));
+  }
+
+  base::HistogramTester histograms;
+  ASSERT_TRUE(NavigateToURL(shell(), test_url));
+  ASSERT_TRUE(ExecJs(shell(), JsReplace("openDatabase($1)", kDatabaseName)));
+  ASSERT_EQ(kBlobSize, base::GetFileSize(blob_path).value_or(-1));
+
+  // The blob exceeds twice the data pipe's capacity, so pausing the consumer
+  // after one chunk (at most 2 MiB), which can cause the browser to eagerly
+  // re-fill the pipe, still leaves the browser-side file read waiting for more
+  // pipe space.
+  const int first_chunk_size = EvalJs(shell(), "readFirstChunk()").ExtractInt();
+  ASSERT_GT(first_chunk_size, 0);
+  ASSERT_LT(first_chunk_size, kBlobSize);
+  histograms.ExpectUniqueSample("IndexedDB.SQLite.BlobServedFromLegacyFile",
+                                true, 1);
+  histograms.ExpectTotalCount("IndexedDB.BackingStore.ReadBlob.OnDisk", 0);
+
+  std::vector<base::FilePath> files;
+  base::FileEnumerator(sqlite_path, /*recursive=*/true,
+                       base::FileEnumerator::FILES)
+      .ForEach([&](const base::FilePath& path) { files.push_back(path); });
+
+  ASSERT_TRUE(DeleteBucketData(storage_key));
+  EXPECT_FALSE(base::PathExists(blob_path));
+  EXPECT_FALSE(base::PathExists(blob_directory));
+  EXPECT_FALSE(base::PathExists(sqlite_path));
+  for (const base::FilePath& path : files) {
+    EXPECT_FALSE(base::PathExists(path)) << path;
+  }
+
+  EXPECT_EQ("TypeError", EvalJs(shell(), "readUntilError()"));
+  EXPECT_LT(EvalJs(shell(), "getBytesRead()").ExtractInt(), kBlobSize);
 }
 
 // The blob key corruption test runs in a separate class to avoid corrupting

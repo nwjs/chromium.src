@@ -52,6 +52,7 @@
 #include "chrome/browser/ai/ai_data_keyed_service.h"          // nogncheck
 #include "chrome/browser/ai/ai_data_keyed_service_factory.h"  // nogncheck
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/buildflags.h"
 #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
 #include "chrome/browser/defaults.h"
@@ -64,6 +65,7 @@
 #include "chrome/browser/first_run/first_run.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/infobars/browser_infobar_manager.h"
 #include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/policy/developer_tools_policy_handler.h"
@@ -125,8 +127,6 @@
 #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service.h"
-#include "chrome/browser/ui/webui/signin/login_ui_service_factory.h"
 #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
 #include "chrome/browser/ui/window_sizer/window_sizer.h"
 #include "chrome/common/chrome_constants.h"
@@ -181,9 +181,9 @@
 #include "third_party/blink/public/mojom/frame/blocked_navigation_types.mojom.h"
 #include "third_party/blink/public/mojom/page/draggable_region.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/text_elider.h"
 #include "ui/gfx/text_utils.h"
@@ -487,7 +487,8 @@ bool Browser::IsDeleteScheduled() const {
   return UnloadController::From(this)->is_delete_scheduled();
 }
 
-void Browser::OpenGURL(const GURL& gurl, WindowOpenDisposition disposition) {
+void Browser::OpenGURL(const GURL& gurl,
+                       ui::mojom::WindowOpenDisposition disposition) {
   OpenURL(content::OpenURLParams::CreateBrowserInitiated(
               gurl, disposition, ui::PAGE_TRANSITION_LINK),
           /*navigation_handle_callback=*/{});
@@ -721,16 +722,12 @@ void Browser::TabStripEmpty() {
 void Browser::OnTabGroupFocusChanged(
     std::optional<tab_groups::TabGroupId> new_focused_group,
     std::optional<tab_groups::TabGroupId> old_focused_group) {
-  if (!base::FeatureList::IsEnabled(features::kTabGroupsFocusing) ||
-      tab_strip_model_->closing_all() || IsDeleteScheduled()) {
-    return;
-  }
-  SessionService* service = SessionServiceFactory::GetForProfile(profile_);
-  if (service) {
-    service->AddWindowExtraData(
-        session_id_, tabs::TabStripModelSelectionState::kFocusedTabGroupIdKey,
-        new_focused_group.has_value() ? new_focused_group->ToString()
-                                      : std::string());
+  PersistFocusedTabGroup();
+}
+
+void Browser::OnTabGroupPromoted(const tab_groups::TabGroupId& group_id) {
+  if (tab_strip_model_->GetFocusedGroup() == group_id) {
+    PersistFocusedTabGroup();
   }
 }
 
@@ -924,6 +921,13 @@ void Browser::OnActiveTabChanged(const TabStripModelChange& change,
   BookmarkBarController::From(this)->UpdateBookmarkBarState(
       BookmarkBarController::StateChangeReason::kTabSwitch);
 
+  // Populate global infobars before BrowserWindow swaps its InfoBarContainer
+  // to avoid collapsing and re-animating the container on tab switch.
+  if (auto* infobar_manager =
+          infobars::BrowserInfoBarManager::From(g_browser_process)) {
+    infobar_manager->PrepareForActiveTabChange(this);
+  }
+
   // Let the BrowserWindow do its handling.  On e.g. views this changes the
   // focused object, which should happen before we update the toolbar below,
   // since the omnibox expects the correct element to already be focused when
@@ -1002,6 +1006,21 @@ void Browser::OnTabReplacedAt(WebContents* old_contents,
     int entry_count = new_contents->GetController().GetEntryCount();
     new_contents->GetController().NotifyEntryChanged(
         new_contents->GetController().GetEntryAtIndex(entry_count - 1));
+  }
+}
+
+void Browser::PersistFocusedTabGroup() {
+  if (!base::FeatureList::IsEnabled(features::kTabGroupsFocusing) ||
+      tab_strip_model_->closing_all() || IsDeleteScheduled()) {
+    return;
+  }
+  SessionService* service = SessionServiceFactory::GetForProfile(profile_);
+  if (service) {
+    std::optional<tab_groups::TabGroupId> focused_group =
+        tab_strip_model_->GetPersistableFocusedGroup();
+    service->AddWindowExtraData(
+        session_id_, tabs::TabStripModelSelectionState::kFocusedTabGroupIdKey,
+        focused_group.has_value() ? focused_group->ToString() : std::string());
   }
 }
 

@@ -272,6 +272,15 @@ ToActionableApiError(password_manager::ActionableError error) {
   }
 }
 
+// `IsManagedPreference` checks only the mandatory policy store, excluding user,
+// extension (`passwordSavingEnabled`), and recommended policy values.
+bool IsPasswordSavingBlockedByMandatoryPolicy(const PrefService* prefs) {
+  return !prefs->GetBoolean(
+             password_manager::prefs::kCredentialsEnableService) &&
+         prefs->IsManagedPreference(
+             password_manager::prefs::kCredentialsEnableService);
+}
+
 }  // namespace
 
 namespace extensions {
@@ -429,6 +438,9 @@ bool PasswordsPrivateDelegateImpl::AddPassword(const std::string& url,
                                                const std::u16string& password,
                                                const std::u16string& note,
                                                bool use_account_store) {
+  if (IsPasswordSavingBlockedByMandatoryPolicy(prefs_)) {
+    return false;
+  }
   password_manager::PasswordForm::Store store_to_use =
       use_account_store ? password_manager::PasswordForm::Store::kAccountStore
                         : password_manager::PasswordForm::Store::kProfileStore;
@@ -729,8 +741,16 @@ void PasswordsPrivateDelegateImpl::ImportPasswords(
     api::passwords_private::PasswordStoreSet to_store,
     ImportResultsCallback results_callback,
     content::WebContents* web_contents) {
-  CHECK_NE(api::passwords_private::PasswordStoreSet::kDeviceAndAccount,
-           to_store, base::NotFatalUntil::M161);
+  if (IsPasswordSavingBlockedByMandatoryPolicy(prefs_)) {
+    api::passwords_private::ImportResults results;
+    results.status = api::passwords_private::ImportResultsStatus::kUnknownError;
+    std::move(results_callback).Run(results);
+    return;
+  }
+  // TODO(crbug.com/586523128): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_NE(api::passwords_private::PasswordStoreSet::kDeviceAndAccount,
+            to_store);
   password_manager::PasswordForm::Store store_to_use =
       *ConvertToPasswordFormStores(to_store).begin();
   password_import_controller_->Import(
@@ -806,14 +826,12 @@ PasswordsPrivateDelegateImpl::GetCredentialsWithReusedPassword() {
   return password_check_delegate_.GetCredentialsWithReusedPassword();
 }
 
-bool PasswordsPrivateDelegateImpl::MuteInsecureCredential(
-    const api::passwords_private::PasswordUiEntry& credential) {
-  return password_check_delegate_.MuteInsecureCredential(credential);
+bool PasswordsPrivateDelegateImpl::MuteInsecureCredential(int id) {
+  return password_check_delegate_.MuteInsecureCredential(id);
 }
 
-bool PasswordsPrivateDelegateImpl::UnmuteInsecureCredential(
-    const api::passwords_private::PasswordUiEntry& credential) {
-  return password_check_delegate_.UnmuteInsecureCredential(credential);
+bool PasswordsPrivateDelegateImpl::UnmuteInsecureCredential(int id) {
+  return password_check_delegate_.UnmuteInsecureCredential(id);
 }
 
 void PasswordsPrivateDelegateImpl::StartPasswordCheck(
@@ -905,12 +923,14 @@ void PasswordsPrivateDelegateImpl::DisconnectCloudAuthenticator(
   }
 }
 
-bool PasswordsPrivateDelegateImpl::IsConnectedToCloudAuthenticator() {
+void PasswordsPrivateDelegateImpl::IsConnectedToCloudAuthenticator(
+    base::OnceCallback<void(bool)> is_connected_callback) {
   if (!enclave_manager_) {
-    return false;
+    std::move(is_connected_callback).Run(false);
+    return;
   }
 
-  return enclave_manager_->IsRegistered();
+  enclave_manager_->LoadAndCheckIsRegistered(std::move(is_connected_callback));
 }
 
 password_manager::ActionableError

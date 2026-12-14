@@ -37,7 +37,31 @@
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/views/widget/widget.h"
 
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_shortcut_win.h"
+#include "chrome/browser/win/taskbar_manager.h"
+#endif  // BUILDFLAG(IS_WIN)
+
 namespace omnibox_everywhere {
+
+#if BUILDFLAG(IS_WIN)
+namespace {
+
+void PinToTaskbarIfShortcutExists(base::OnceCallback<void(bool)> callback,
+                                  bool shortcut_exists) {
+  // The shell only allows pinning an AUMI that has a Start Menu shortcut.
+  if (!shortcut_exists) {
+    std::move(callback).Run(false);
+    return;
+  }
+  browser_util::PinAppToTaskbar(
+      GetAppUserModelId(),
+      browser_util::PinAppToTaskbarChannel::kOmniboxEverywhere,
+      std::move(callback));
+}
+
+}  // namespace
+#endif  // BUILDFLAG(IS_WIN)
 
 OmniboxEverywhereController::OmniboxEverywhereController(
     OmniboxEverywhereUIManager::ContentsWrapperFactory contents_wrapper_factory,
@@ -57,9 +81,8 @@ OmniboxEverywhereController::OmniboxEverywhereController(
   if (g_browser_process && g_browser_process->local_state()) {
     enabled_pref_member_.Init(
         prefs::kOmniboxEverywhereEnabled, g_browser_process->local_state(),
-        base::BindRepeating(
-            &OmniboxEverywhereController::UpdateHotkeyRegistration,
-            base::Unretained(this)));
+        base::BindRepeating(&OmniboxEverywhereController::OnEnabledPrefChanged,
+                            base::Unretained(this)));
     hotkey_pref_member_.Init(
         prefs::kHotkeyEnabled, g_browser_process->local_state(),
         base::BindRepeating(
@@ -70,6 +93,7 @@ OmniboxEverywhereController::OmniboxEverywhereController(
         base::BindRepeating(
             &OmniboxEverywhereController::UpdateHotkeyRegistration,
             base::Unretained(this)));
+    ClearUserDisabledBackgroundPrefsIfEnforced();
   }
   UpdateHotkeyRegistration();
 
@@ -229,6 +253,10 @@ bool OmniboxEverywhereController::InvokeForProfilePath(
 bool OmniboxEverywhereController::InvokeForStartup(InvocationSource source,
                                                    Profile* fallback_profile,
                                                    gfx::NativeWindow context) {
+  if (!IsEnabled()) {
+    return false;
+  }
+
   if (auto* target_profile = GetTargetProfile()) {
     OnInvoke(source, target_profile, context);
     return true;
@@ -279,6 +307,33 @@ void OmniboxEverywhereController::PersistTargetProfilePath(
 
 bool OmniboxEverywhereController::IsEnabled() const {
   return !enabled_pref_member_.prefs() || enabled_pref_member_.GetValue();
+}
+
+void OmniboxEverywhereController::OnEnabledPrefChanged() {
+  UpdateHotkeyRegistration();
+  if (!IsEnabled()) {
+    // `Close()` cancels open dialogs and hides the widget. `Shutdown()` then
+    // destroys the widget and WebContents, so a screen picker that is still
+    // open cannot reopen the widget when it closes. The next invocation after
+    // re-enabling creates a new widget.
+    Close();
+    ui_manager_->Shutdown();
+  }
+  ClearUserDisabledBackgroundPrefsIfEnforced();
+}
+
+void OmniboxEverywhereController::ClearUserDisabledBackgroundPrefsIfEnforced() {
+  if (!enabled_pref_member_.IsManaged() || !IsEnabled()) {
+    return;
+  }
+
+  PrefService* local_state = g_browser_process->local_state();
+  for (const char* pref_name : {prefs::kOmniboxEverywhereBackgroundMode,
+                                prefs::kOmniboxEverywhereLaunchOnStartup}) {
+    if (!local_state->GetBoolean(pref_name)) {
+      local_state->ClearPref(pref_name);
+    }
+  }
 }
 
 bool OmniboxEverywhereController::IsHotkeyEnabled() const {
@@ -516,9 +571,12 @@ void OmniboxEverywhereController::ExecuteCommand(
 
 void OmniboxEverywhereController::OfferPinToTaskbar(
     base::OnceCallback<void(bool)> callback) {
-  if (callback) {
-    std::move(callback).Run(false);
-  }
+#if BUILDFLAG(IS_WIN)
+  ui_manager_->CreateStartMenuShortcut(
+      base::BindOnce(&PinToTaskbarIfShortcutExists, std::move(callback)));
+#else
+  std::move(callback).Run(false);
+#endif
 }
 
 }  // namespace omnibox_everywhere

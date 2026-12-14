@@ -79,8 +79,10 @@ class Origin;
 namespace actor {
 
 struct ActionResultWithLatencyInfo;
+class ActorSurface;
 class ActorTask;
 class AutofillSelectionDialogEventHandler;
+struct InterceptedJavaScriptDialog;
 class ToolRequest;
 namespace ui {
 class UiEventDispatcher;
@@ -391,10 +393,17 @@ class ExecutionEngine : public ToolDelegate,
   void PostToolCreate(mojom::ActionResultPtr result);
   void FinishedUiPreInvoke(mojom::ActionResultPtr result);
   void FinishedToolInvoke(mojom::ActionResultPtr result);
+  void FinishToolInvokeWithDialogs(
+      mojom::ActionResultPtr result,
+      std::vector<InterceptedJavaScriptDialog> javascript_dialogs);
   void FinishedUiPostInvoke(mojom::ActionResultPtr result);
 
   void CompleteActions(mojom::ActionResultPtr result,
                        std::optional<size_t> action_index);
+  void CompleteActions(
+      mojom::ActionResultPtr result,
+      std::optional<size_t> action_index,
+      std::vector<InterceptedJavaScriptDialog> javascript_dialogs);
 
   // Returns the next action that will be started when ExecuteNextAction is
   // reached.
@@ -415,6 +424,23 @@ class ExecutionEngine : public ToolDelegate,
   // It is an error to call this when an action is not in progress.
   size_t InProgressActionIndex() const;
   const ToolRequest& GetInProgressAction() const;
+
+  // Returns the surface `request` validates against, looked up in this task's
+  // profile. Returns null if the surface is gone or belongs to another profile.
+  // `ActorSurfaceHandle::Get()` is profile-agnostic, so it must not be used to
+  // resolve a handle from the client before the target has been validated.
+  ActorSurface* GetSurfaceForValidation(const ToolRequest& request);
+
+  // Returns the WebContents whose JavaScriptDialogInterceptor corresponds to
+  // `action` (its explicit validation surface, or the task's most recently
+  // actuated surface when `action` has no target surface).
+  content::WebContents* GetWebContentsForDialogAttachment(
+      const ToolRequest& action);
+
+  // Drains and returns any JavaScript dialogs intercepted on `action`'s
+  // WebContents during this action.
+  std::vector<InterceptedJavaScriptDialog> TakeInterceptedJavaScriptDialogs(
+      const ToolRequest& action);
 
   void LogNavigationGating(const url::Origin& source,
                            base::optional_ref<const url::Origin> initiator,

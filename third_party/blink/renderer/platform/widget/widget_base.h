@@ -198,6 +198,7 @@ class PLATFORM_EXPORT WidgetBase : public mojom::blink::Widget,
   void DidObserveFirstScrollDelay(
       base::TimeDelta first_scroll_delay,
       base::TimeTicks first_scroll_timestamp) override;
+  void WillSnapshotCommitState() override;
   void WillCommitCompositorFrame() override;
   void DidCommitCompositorFrame(base::TimeTicks commit_start_time,
                                 base::TimeTicks commit_finish_time) override;
@@ -293,13 +294,13 @@ class PLATFORM_EXPORT WidgetBase : public mojom::blink::Widget,
       std::unique_ptr<blink::WebCoalescedInputEvent> event);
   void SetEditCommandsForNextKeyEvent(
       Vector<mojom::blink::EditCommandPtr> edit_commands);
-  void ImeSetComposition(const String& text,
-                         const Vector<ui::ImeTextSpan>& ime_text_spans,
-                         const gfx::Range& replacement_range,
-                         int selection_start,
-                         int selection_end,
-                         mojom::blink::ImeState ime_state,
-                         DOMNodeIdType target_dom_node_id);
+  gfx::Range ImeSetComposition(const String& text,
+                               const Vector<ui::ImeTextSpan>& ime_text_spans,
+                               const gfx::Range& replacement_range,
+                               int selection_start,
+                               int selection_end,
+                               mojom::blink::ImeState ime_state,
+                               DOMNodeIdType target_dom_node_id);
   void ImeCommitText(const String& text,
                      const Vector<ui::ImeTextSpan>& ime_text_spans,
                      const gfx::Range& replacement_range,

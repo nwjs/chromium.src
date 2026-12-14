@@ -63,8 +63,20 @@ void OmniboxEverywherePageHandler::OpenComposebox(
   }
 }
 
-void OmniboxEverywherePageHandler::OnScreenshotCaptureCancelled() {
+void OmniboxEverywherePageHandler::OnContextUploadCancelled() {
   if (page_) {
-    page_->OnScreenshotCaptureCancelled();
+    page_->OnContextUploadCancelled();
+  }
+}
+
+void OmniboxEverywherePageHandler::FocusInput() {
+  if (page_) {
+    page_->FocusInput();
+  }
+}
+
+void OmniboxEverywherePageHandler::OnDemoted() {
+  if (page_) {
+    page_->OnDemoted();
   }
 }

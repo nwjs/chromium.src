@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -696,7 +697,6 @@ TEST_P(SessionStorageImplTest, Cloning) {
 TEST_P(SessionStorageImplTest, ImmediateCloning) {
   std::string namespace_id1 = blink::AllocateSessionStorageNamespaceId();
   std::string namespace_id2 = blink::AllocateSessionStorageNamespaceId();
-  std::string namespace_id3 = blink::AllocateSessionStorageNamespaceId();
   blink::StorageKey storage_key1 =
       blink::StorageKey::CreateFromStringForTesting("http://foobar.com");
   session_storage()->CreateNamespace(namespace_id1);
@@ -1017,7 +1017,6 @@ TEST_P(SessionStorageImplTest, RecreateOnCommitFailure) {
   for (int i = 0; i <= kCommitErrorThreshold; ++i) {
     // Every write needs to be different to make sure there actually is a
     // change to commit.
-    std::vector<uint8_t> old_value = value;
     value[0]++;
     area_o1->Put(StringViewToUint8Vector("key"), value, std::nullopt,
                  test::MakeStorageAreaSource(),
@@ -1267,19 +1266,30 @@ class SessionStorageImplOnDiskSQLiteRolloutTestBase
 
 class SessionStorageImplOnDiskSQLiteRolloutTest
     : public SessionStorageImplOnDiskSQLiteRolloutTestBase,
-      public testing::WithParamInterface<DomStorageSqliteRolloutStage> {
+      public testing::WithParamInterface<
+          std::optional<DomStorageSqliteRolloutStage>> {
  public:
   SessionStorageImplOnDiskSQLiteRolloutTest() {
-    feature_list_.InitWithFeaturesAndParameters(
-        /*enabled_features=*/{{kDomStorageSqliteNewDatabases,
-                               {{"DomStorageSqliteNewDatabasesStage",
-                                 kDomStorageSqliteNewDatabasesStage.GetName(
-                                     stage())}}}},
-        /*disabled_features=*/{kDomStorageSqlite, kDomStorageSqliteInMemory});
+    if (GetParam()) {
+      feature_list_.InitWithFeaturesAndParameters(
+          /*enabled_features=*/{{kDomStorageSqliteNewDatabases,
+                                 {{"DomStorageSqliteNewDatabasesStage",
+                                   kDomStorageSqliteNewDatabasesStage.GetName(
+                                       stage())}}}},
+          /*disabled_features=*/{kDomStorageSqlite, kDomStorageSqliteInMemory});
+    } else {
+      feature_list_.InitWithFeatures(
+          /*enabled_features=*/{},
+          /*disabled_features=*/{kDomStorageSqlite, kDomStorageSqliteInMemory,
+                                 kDomStorageSqliteNewDatabases});
+    }
     InitializeTaskEnvironment();
   }
 
-  DomStorageSqliteRolloutStage stage() const { return GetParam(); }
+  DomStorageSqliteRolloutStage stage() const {
+    return GetParam().value_or(
+        DomStorageSqliteRolloutStage::kUseLevelDbForNewDatabases);
+  }
 
   // Whether a newly-created on-disk database uses the SQLite backend.
   bool UsesSqliteForNewDb() const {
@@ -1302,9 +1312,13 @@ INSTANTIATE_TEST_SUITE_P(
                     DomStorageSqliteRolloutStage::kUseLevelDbForNewDatabases,
                     DomStorageSqliteRolloutStage::kUseLevelDbAsControl,
                     DomStorageSqliteRolloutStage::kUseSqliteForNewDatabases,
-                    DomStorageSqliteRolloutStage::kUseSqliteOnly),
-    [](const testing::TestParamInfo<DomStorageSqliteRolloutStage>& info) {
-      return kDomStorageSqliteNewDatabasesStage.GetName(info.param);
+                    DomStorageSqliteRolloutStage::kUseSqliteOnly,
+                    std::nullopt),
+    [](const testing::TestParamInfo<
+        std::optional<DomStorageSqliteRolloutStage>>& info) {
+      return info.param
+                 ? kDomStorageSqliteNewDatabasesStage.GetName(*info.param)
+                 : "Disabled";
     });
 
 TEST_P(SessionStorageImplOnDiskSQLiteRolloutTest,
@@ -2724,7 +2738,6 @@ TEST_P(SessionStorageImplTest, ClearDiskStateOnOpenWithEmptyPathUsesInMemory) {
 TEST_P(SessionStorageImplTest, InterruptedCloneWithDelete) {
   std::string namespace_id1 = blink::AllocateSessionStorageNamespaceId();
   std::string namespace_id2 = blink::AllocateSessionStorageNamespaceId();
-  std::string namespace_id3 = blink::AllocateSessionStorageNamespaceId();
   blink::StorageKey storage_key1 =
       blink::StorageKey::CreateFromStringForTesting("http://foobar.com");
   session_storage()->CreateNamespace(namespace_id1);
@@ -2987,6 +3000,24 @@ TEST_P(SessionStorageImplTest, DeleteAfterCloneWithoutMojoClone) {
   // namespaces on destruction if it didn't get a 'Clone' from mojo.
   std::vector<blink::mojom::KeyValuePtr> data = test::GetAllSync(area_n2.get());
   EXPECT_EQ(1ul, data.size());
+}
+
+TEST_P(SessionStorageImplTest, UppercaseNamespaceIdPersists) {
+  const std::string namespace_id = "36356E0B_1627_4492_A474_DB76A8996BED";
+  const blink::StorageKey storage_key =
+      blink::StorageKey::CreateFromStringForTesting("https://example.com");
+
+  session_storage()->CreateNamespace(namespace_id);
+  FlushMojo();
+  ASSERT_FALSE(bad_message_called_);
+
+  DoTestPut(namespace_id, storage_key, "key", "value",
+            /*should_persist=*/true);
+  ShutDownSessionStorage();
+
+  EXPECT_EQ(DoTestGet(namespace_id, storage_key, "key"),
+            StringViewToUint8Vector("value"));
+  EXPECT_FALSE(bad_message_called_);
 }
 
 // Regression test for https://crbug.com/574512015.

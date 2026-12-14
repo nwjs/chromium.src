@@ -20,6 +20,7 @@
 #include "base/metrics/statistics_recorder.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -27,11 +28,12 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/test_future.h"
+#include "base/types/expected.h"
 #include "build/build_config.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/safe_browsing/chrome_client_side_detection_host_delegate.h"
-#include "chrome/browser/safe_browsing/chrome_safe_browsing_blocking_page_factory.h"
-#include "chrome/browser/safe_browsing/chrome_ui_manager_delegate.h"
+#include "chrome/browser/safe_browsing/interstitials/chrome_safe_browsing_blocking_page_factory.h"
+#include "chrome/browser/safe_browsing/interstitials/chrome_ui_manager_delegate.h"
 #include "chrome/browser/safe_browsing/verdict_cache_manager_factory.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
@@ -56,15 +58,15 @@
 #include "components/permissions/test/mock_permission_prompt_factory.h"
 #include "components/permissions/test/mock_permission_request.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/safe_browsing/content/browser/async_check_tracker.h"
 #include "components/safe_browsing/content/browser/client_side_detection_feature_cache.h"
 #include "components/safe_browsing/content/browser/client_side_detection_service.h"
-#include "components/safe_browsing/content/browser/content_unsafe_resource_util.h"
-#include "components/safe_browsing/content/browser/ui_manager.h"
-#include "components/safe_browsing/content/browser/url_checker_holder.h"
+#include "components/safe_browsing/content/browser/interstitials/content_unsafe_resource_util.h"
+#include "components/safe_browsing/content/browser/interstitials/ui_manager.h"
+#include "components/safe_browsing/content/browser/url_checker/async_check_tracker.h"
+#include "components/safe_browsing/content/browser/url_checker/url_checker_holder.h"
 #include "components/safe_browsing/content/common/safe_browsing.mojom-shared.h"
+#include "components/safe_browsing/core/browser/client_side_detection/csd_model_type.h"
 #include "components/safe_browsing/core/browser/credit_card_form_event.h"
-#include "components/safe_browsing/core/browser/csd_model_type.h"
 #include "components/safe_browsing/core/browser/db/database_manager.h"
 #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/browser/db/test_database_manager.h"
@@ -88,6 +90,7 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/browser_test_utils.h"
@@ -103,12 +106,13 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "components/safe_browsing/core/browser/referring_app_info.h"
+#include "components/safe_browsing/core/browser/referring_app_info/referring_app_info.h"
 #endif
 
 using base::test::RunOnceClosure;
@@ -332,7 +336,10 @@ class MockIntelligentScanDelegate : public IntelligentScanDelegate {
   MOCK_METHOD(ModelType, GetIntelligentScanModelType, (bool), (override));
   MOCK_METHOD(std::optional<base::UnguessableToken>,
               StartIntelligentScan,
-              (std::string, std::string, IntelligentScanDoneCallback),
+              (std::string,
+               std::string,
+               std::optional<std::string>,
+               IntelligentScanDoneCallback),
               (override));
   MOCK_METHOD(bool,
               CancelIntelligentScan,
@@ -452,6 +459,60 @@ class FakePhishingDetector : public mojom::PhishingDetector {
   bool hold_phishing_detection_callback_ = false;
   StartPhishingDetectionCallback held_phishing_detection_callback_;
 };
+
+namespace {
+
+SkBitmap CreateTestBitmap() {
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(48, 48);
+  bitmap.eraseColor(SK_ColorWHITE);
+  return bitmap;
+}
+
+// Fakes `RenderWidgetHostView::CopyFromSurface` for viewport screenshot
+// capture; the test view has no compositing surface.
+class FakeVisualCapturer : public ClientSideDetectionHost::VisualCapturer {
+ public:
+  FakeVisualCapturer()
+      : next_result_(viz::CopyOutputBitmapWithMetadata(CreateTestBitmap())) {}
+  FakeVisualCapturer(const FakeVisualCapturer&) = delete;
+  FakeVisualCapturer& operator=(const FakeVisualCapturer&) = delete;
+  ~FakeVisualCapturer() override = default;
+
+  void CopyFromSurface(content::WebContents* web_contents,
+                       base::TimeDelta timeout,
+                       CopyCallback callback) override {
+    ++copy_count_;
+    last_timeout_ = timeout;
+    if (defer_copy_) {
+      pending_copy_callback_ = std::move(callback);
+      return;
+    }
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), next_result_));
+  }
+
+  void FinishDeferredCopy() {
+    ASSERT_TRUE(pending_copy_callback_);
+    std::move(pending_copy_callback_).Run(next_result_);
+  }
+
+  void set_next_result(content::CopyFromSurfaceResult result) {
+    next_result_ = std::move(result);
+  }
+  void set_defer_copy(bool defer) { defer_copy_ = defer; }
+  int copy_count() const { return copy_count_; }
+  base::TimeDelta last_timeout() const { return last_timeout_; }
+
+ private:
+  content::CopyFromSurfaceResult next_result_;
+  bool defer_copy_ = false;
+  CopyCallback pending_copy_callback_;
+  int copy_count_ = 0;
+  base::TimeDelta last_timeout_;
+};
+
+}  // namespace
 
 class ClientSideDetectionHostTestBase : public ChromeRenderViewHostTestHarness {
  public:
@@ -594,6 +655,20 @@ class ClientSideDetectionHostTestBase : public ChromeRenderViewHostTestHarness {
         /*is_invalid_ip=*/false, clock_.NowTicks(), error, std::nullopt);
   }
 
+  // Sets up mock expectations on `csd_service_` and `database_manager_` for
+  // pre-classification checks on `url`, and initializes
+  // `pre_classification_run_loop_` to observe the check result histogram.
+  //
+  // Parameters:
+  //   - `url`: The URL undergoing pre-classification checks.
+  //   - `is_private`: If non-null, sets expectation on `IsPrivateIPAddress`.
+  //   - `match_csd_allowlist`: If non-null, sets expectation on
+  //     `CheckCsdAllowlistUrl` and `CanCheckUrl` for `url`. If null, expects
+  //     `CheckCsdAllowlistUrl` to not be called.
+  //   - `get_valid_cached_result`: If non-null, sets expectation on
+  //     `GetValidCachedResult`.
+  //   - `over_phishing_report_limit`: If non-null, sets expectation on
+  //     `AtPhishingReportLimit`.
   void ExpectPreClassificationChecks(
       const GURL& url,
       const bool* is_private = nullptr,
@@ -608,7 +683,7 @@ class ClientSideDetectionHostTestBase : public ChromeRenderViewHostTestHarness {
       EXPECT_CALL(*database_manager_.get(), CheckCsdAllowlistUrl(url, _))
           .WillOnce(Return(*match_csd_allowlist ? AsyncMatch::MATCH
                                                 : AsyncMatch::NO_MATCH));
-      EXPECT_CALL(*database_manager_.get(), CanCheckUrl(_))
+      EXPECT_CALL(*database_manager_.get(), CanCheckUrl(url))
           .WillOnce(Return(true));
     } else {
       EXPECT_CALL(*database_manager_.get(), CheckCsdAllowlistUrl(url, _))
@@ -642,8 +717,9 @@ class ClientSideDetectionHostTestBase : public ChromeRenderViewHostTestHarness {
     }
   }
 
-  // Wait for the preclassification check histogram to be logged, then
-  // flush the generated IPC (if it exists).
+  // Waits for the preclassification check histogram to be logged using
+  // `pre_classification_run_loop_`, then flushes the generated IPC (if it
+  // exists) by calling `FlushPhishingDetectorForTesting()`.
   void WaitAndCheckPreClassificationChecks() {
     if (!pre_classification_run_loop_->AnyQuitCalled()) {
       pre_classification_run_loop_->Run();
@@ -1487,31 +1563,67 @@ TEST_F(ClientSideDetectionHostTest,
   PhishingDetectionDone(mojo_base::ProtoWrapper(verdict));
 }
 
-// This test doesn't work because it makes assumption about how
-// the message loop is run, and those assumptions are wrong when properly
-// simulating a navigation with browser-side navigations.
-// TODO(clamy): Fix the test and re-enable. See crbug.com/41338215.
-TEST_F(ClientSideDetectionHostTest,
-       DISABLED_NavigationCancelsShouldClassifyUrl) {
+// Verifies that canceling pending pre-classification requests works as expected
+// when a new navigation commits before the first URL's checks finish. Ensures
+// that the canceled request logs `NO_CLASSIFY_CANCEL` and the new navigation
+// completes classification with `CLASSIFY`.
+TEST_F(ClientSideDetectionHostTest, NavigationCancelsShouldClassifyUrl) {
+  base::HistogramTester histogram_tester;
+
   // Test that canceling pending should classify requests works as expected.
   GURL first_url("http://first.phishy.url.com");
   GURL second_url("http://second.url.com/");
-  // The first few checks are done synchronously so check that they have been
-  // done for the first URL, while the second URL has all the checks done.  We
-  // need to manually set up the IsPrivateIPAddress mock since if the same mock
-  // expectation is specified twice, gmock will only use the last instance of
-  // it, meaning the first will never be matched.
+
+  // Set allowlist details for both URLs so neither triggers an assertion
+  // failure in the mock database manager.
+  database_manager_->SetAllowlistLookupDetailsForUrl(first_url, false);
+  database_manager_->SetAllowlistLookupDetailsForUrl(second_url, false);
+
+  // Both navigations perform the private IP check.
   EXPECT_CALL(*csd_service_, IsPrivateIPAddress(_))
       .WillOnce(Return(false))
       .WillOnce(Return(false));
+
+  // The first URL starts pre-classification and checks the CSD allowlist
+  // before being canceled by the second navigation.
   ExpectPreClassificationChecks(first_url, nullptr, &kFalse, nullptr, nullptr);
+  // The second URL completes all pre-classification checks.
   ExpectPreClassificationChecks(second_url, nullptr, &kFalse, &kFalse, &kFalse);
+
+  // Wait specifically for the second URL to finish pre-classification with
+  // `CLASSIFY`. The canceled `first_url` logs `NO_CLASSIFY_CANCEL`, which would
+  // otherwise prematurely quit the default observer in
+  // `ExpectPreClassificationChecks`.
+  base::RunLoop run_loop;
+  base::StatisticsRecorder::ScopedHistogramSampleObserver observer(
+      "SBClientPhishing.PreClassificationCheckResult",
+      base::BindRepeating(
+          [](base::RepeatingClosure quit_closure,
+             std::string_view /*histogram_name*/, uint64_t /*name_hash*/,
+             base::HistogramBase::Sample32 sample) {
+            if (sample == PreClassificationCheckResult::CLASSIFY) {
+              quit_closure.Run();
+            }
+          },
+          run_loop.QuitClosure()));
 
   NavigateAndCommit(first_url);
   // Don't flush the message loop, as we want to navigate to a different
   // url before the final pre-classification checks are run.
   NavigateAndCommit(second_url);
-  WaitAndCheckPreClassificationChecks();
+
+  run_loop.Run();
+
+  FlushPhishingDetectorForTesting();
+
+  fake_phishing_detector_.CheckMessage(&second_url);
+
+  histogram_tester.ExpectBucketCount(
+      "SBClientPhishing.PreClassificationCheckResult",
+      PreClassificationCheckResult::NO_CLASSIFY_CANCEL, 1);
+  histogram_tester.ExpectBucketCount(
+      "SBClientPhishing.PreClassificationCheckResult",
+      PreClassificationCheckResult::CLASSIFY, 1);
 }
 
 TEST_F(ClientSideDetectionHostTest, TestPreClassificationCheckPass) {
@@ -1729,6 +1841,85 @@ TEST_F(ClientSideDetectionHostTest, TestPreClassificationCheckTwoNavigations) {
   WaitAndCheckPreClassificationChecks();
 
   fake_phishing_detector_.CheckMessage(&url2);
+}
+
+TEST_F(ClientSideDetectionHostTest, RecordsSurfaceAvailabilityAtDispatch) {
+  base::HistogramTester histogram_tester;
+  GURL url("http://host.com/");
+  database_manager_->SetAllowlistLookupDetailsForUrl(url, false);
+  ExpectPreClassificationChecks(url, &kFalse, &kFalse, &kFalse, &kFalse);
+  NavigateAndCommit(url);
+  WaitAndCheckPreClassificationChecks();
+  fake_phishing_detector_.CheckMessage(&url);
+
+  // The test RenderWidgetHostView never has a compositing surface to copy.
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.SurfaceAvailableForCopy", false, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.SurfaceAvailableForCopy.TriggerModel", false, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.VisibilityAtClassification",
+      ClientSideDetectionHost::ClassificationVisibility::kVisible, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.VisibilityAtClassification.TriggerModel",
+      ClientSideDetectionHost::ClassificationVisibility::kVisible, 1);
+}
+
+TEST_F(ClientSideDetectionHostTest,
+       RecordsHiddenVisibilityAtDispatchForBackgroundTab) {
+  base::HistogramTester histogram_tester;
+  web_contents()->WasHidden();
+  ASSERT_EQ(web_contents()->GetVisibility(), content::Visibility::HIDDEN);
+
+  GURL url("http://host.com/");
+  database_manager_->SetAllowlistLookupDetailsForUrl(url, false);
+  ExpectPreClassificationChecks(url, &kFalse, &kFalse, &kFalse, &kFalse);
+  NavigateAndCommit(url);
+  WaitAndCheckPreClassificationChecks();
+  fake_phishing_detector_.CheckMessage(&url);
+
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.VisibilityAtClassification",
+      ClientSideDetectionHost::ClassificationVisibility::kHidden, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.VisibilityAtClassification.TriggerModel",
+      ClientSideDetectionHost::ClassificationVisibility::kHidden, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SBClientPhishing.SurfaceAvailableForCopy", false, 1);
+
+  web_contents()->WasOccluded();
+  ASSERT_EQ(web_contents()->GetVisibility(), content::Visibility::OCCLUDED);
+
+  GURL occluded_url("http://other.host.com/");
+  database_manager_->SetAllowlistLookupDetailsForUrl(occluded_url, false);
+  ExpectPreClassificationChecks(occluded_url, &kFalse, &kFalse, &kFalse,
+                                &kFalse);
+  NavigateAndCommit(occluded_url);
+  WaitAndCheckPreClassificationChecks();
+  fake_phishing_detector_.CheckMessage(&occluded_url);
+
+  histogram_tester.ExpectBucketCount(
+      "SBClientPhishing.VisibilityAtClassification",
+      ClientSideDetectionHost::ClassificationVisibility::kOccluded, 1);
+  histogram_tester.ExpectBucketCount(
+      "SBClientPhishing.VisibilityAtClassification.TriggerModel",
+      ClientSideDetectionHost::ClassificationVisibility::kOccluded, 1);
+}
+
+TEST_F(ClientSideDetectionHostTest,
+       DoesNotRecordSurfaceAvailabilityWhenPreClassificationFails) {
+  base::HistogramTester histogram_tester;
+  GURL url("http://host.com/");
+  // Matching the CSD allowlist stops the request before dispatch.
+  ExpectPreClassificationChecks(url, &kFalse, &kTrue, nullptr, nullptr);
+  NavigateAndCommit(url);
+  WaitAndCheckPreClassificationChecks();
+  fake_phishing_detector_.CheckMessage(nullptr);
+
+  histogram_tester.ExpectTotalCount("SBClientPhishing.SurfaceAvailableForCopy",
+                                    0);
+  histogram_tester.ExpectTotalCount(
+      "SBClientPhishing.VisibilityAtClassification", 0);
 }
 
 TEST_F(ClientSideDetectionHostTest, TestPreClassificationCheckCancelActor) {
@@ -2875,8 +3066,6 @@ class ClientSideDetectionHostCreditCardFormTest
         autofill::CREDIT_CARD_EXP_MONTH,
         autofill::CREDIT_CARD_VERIFICATION_CODE,
     };
-    std::vector<autofill::FieldType> unknown_field_types(
-        4, autofill::UNKNOWN_TYPE);
     std::vector<autofill::FieldType> no_server_field_types(
         4, autofill::NO_SERVER_DATA);
     auto local_field_types =
@@ -4108,10 +4297,8 @@ class ClientSideDetectionRTLookupResponseForceRequestTest
           std::move(callback).Run("fake_access_token");
         });
 
-    AsyncCheckTracker::CreateForWebContents(
-        web_contents(),
-        /*ui_manager=*/nullptr,
-        /*should_sync_checker_check_allowlist=*/false);
+    AsyncCheckTracker::CreateForWebContents(web_contents(),
+                                            /*ui_manager=*/nullptr);
     csd_host_->RegisterAsyncCheckTracker();
   }
 
@@ -4140,8 +4327,7 @@ class ClientSideDetectionRTLookupResponseForceRequestTest
 
   void CompleteAsyncCheck() {
     auto* tracker = AsyncCheckTracker::GetOrCreateForWebContents(
-        web_contents(), /*ui_manager=*/nullptr,
-        /*should_sync_checker_check_allowlist=*/false);
+        web_contents(), /*ui_manager=*/nullptr);
     auto checker = std::make_unique<UrlCheckerHolder>(
         /*delegate_getter=*/base::NullCallback(), content::FrameTreeNodeId(),
         /*navigation_id=*/0,
@@ -4155,11 +4341,12 @@ class ClientSideDetectionRTLookupResponseForceRequestTest
         /*hash_realtime_service=*/nullptr,
         /*hash_realtime_selection=*/
         hash_realtime_utils::HashRealTimeSelection::kNone,
-        /*is_async_check=*/true, /*check_allowlist_before_hash_database=*/false,
+        /*is_async_check=*/true,
         /*tab_id=*/SessionID::InvalidValue(),
         /*referring_app_info=*/std::nullopt,
         /*v5_get_hash_protocol_manager=*/nullptr,
-        /*prioritize_navigation_callbacks=*/false);
+        /*prioritize_navigation_callbacks=*/false,
+        /*profile_mode_suffix=*/"Regular");
     tracker->TransferUrlChecker(std::move(checker));
     // all_checks_completed must be set to true to notify
     // ClientSideDetectionHost.
@@ -4714,10 +4901,18 @@ TEST_F(ClientSideDetectionHostDebugFeaturesTest,
 class ClientSideDetectionHostScamDetectionTest
     : public ClientSideDetectionHostTest {
  public:
-  ClientSideDetectionHostScamDetectionTest() = default;
+  ClientSideDetectionHostScamDetectionTest()
+      : ClientSideDetectionHostTest(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
 
   void SetUp() override {
     ClientSideDetectionHostTest::SetUp();
+    if (!csd_host_) {
+      return;
+    }
+    auto capturer = std::make_unique<FakeVisualCapturer>();
+    capturer_ = capturer.get();
+    csd_host_->SetVisualCapturerForTesting(std::move(capturer));
     SetEnhancedProtectionPrefForTests(profile()->GetPrefs(), true);
     database_manager_->SetAllowlistLookupDetailsForUrl(example_url_, false);
 
@@ -4730,6 +4925,11 @@ class ClientSideDetectionHostScamDetectionTest
     ON_CALL(*intelligent_scan_delegate_, GetIntelligentScanModelType(_))
         .WillByDefault(Return(IntelligentScanDelegate::ModelType::kOnDevice));
     NavigateAndCommit(example_url_);
+  }
+
+  void TearDown() override {
+    capturer_ = nullptr;
+    ClientSideDetectionHostTest::TearDown();
   }
 
   void CacheForcedTriggerInfo(bool has_llama_forced_trigger_info,
@@ -4799,12 +4999,16 @@ class ClientSideDetectionHostScamDetectionTest
   }
 
   void SetIntelligentScanCallback(bool should_return_response,
-                                  std::optional<float> returned_scam_score) {
+                                  std::optional<float> returned_scam_score,
+                                  testing::Matcher<std::optional<std::string>>
+                                      expected_tab_screenshot = _) {
     EXPECT_CALL(*intelligent_scan_delegate_,
-                StartIntelligentScan(_, example_url_.spec(), _))
+                StartIntelligentScan(_, example_url_.spec(),
+                                     expected_tab_screenshot, _))
         .WillOnce(
             [=, this](
                 std::string rendered_text, std::string url,
+                std::optional<std::string> tab_screenshot,
                 IntelligentScanDelegate::IntelligentScanDoneCallback callback) {
               base::UnguessableToken token = base::UnguessableToken::Create();
               IntelligentScanDelegate::IntelligentScanResult
@@ -5041,14 +5245,17 @@ class ClientSideDetectionHostScamDetectionTest
       std::optional<bool> did_match_high_confidence_allowlist,
       bool is_invalid_ip,
       std::string inner_text,
-      const content::CopyFromSurfaceResult& result) {
-    csd_host_->OnScreenshotTaken(std::move(verdict),
-                                 did_match_high_confidence_allowlist,
-                                 is_invalid_ip, std::move(inner_text), result);
+      const content::CopyFromSurfaceResult& result,
+      std::optional<base::TimeTicks> capture_start_time = std::nullopt) {
+    csd_host_->OnScreenshotTaken(
+        std::move(verdict), did_match_high_confidence_allowlist, is_invalid_ip,
+        std::move(inner_text), capture_start_time.value_or(clock_.NowTicks()),
+        result);
   }
 
   void SetExampleUrl(GURL example_url) { example_url_ = example_url; }
 
+  raw_ptr<FakeVisualCapturer> capturer_ = nullptr;
   base::HistogramTester histogram_tester_;
   GURL example_url_{"http://suspiciousurl.com/"};
   std::string example_brand_ = "Example Brand";
@@ -5063,7 +5270,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
       .WillOnce(Return(false));
   // Because the delegate has disabled intelligent scan, we will
   // NOT start the intelligent scan.
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   EXPECT_CALL(*intelligent_scan_delegate_, OnScamWarningShown()).Times(0);
   SetSendClientReportPhishingRequestCallback(
@@ -5140,6 +5347,12 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
       /*model_has_successful_response=*/true,
       /*intelligent_scan_verdict=*/
       IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus", 0);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 0);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
   EXPECT_TRUE(Mock::VerifyAndClear(intelligent_scan_delegate_.get()));
 }
 
@@ -5147,7 +5360,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
        EmptyInnerTextDoesNotTriggersIntelligentScan) {
   raw_delegate_->ForceEmptyInnerText();
   // Because the inner text is empty, we will NOT start the intelligent scan.
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -5178,7 +5391,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
   raw_delegate_->SetInnerText("text");
   // Because the inner text is too short, we will NOT start the intelligent
   // scan.
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -5206,7 +5419,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
        AllowlistedOnHCDoesNotTriggersIntelligentScan) {
   // Because the URL is on the HC allowlist, we will NOT start the intelligent
   // scan.
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -5239,7 +5452,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
           Return(IntelligentScanDelegate::ModelType::kNotSupportedOnDevice));
   // Because the intelligent scan is unavailable, we will NOT start the
   // intelligent scan.
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -5887,19 +6100,33 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
   viz::CopyOutputBitmapWithMetadata copy_result;
   copy_result.bitmap = bitmap;
 
-  OnScreenshotTaken(
-      std::move(verdict), /*did_match_high_confidence_allowlist=*/false,
-      /*is_invalid_ip=*/false, "Suspicious inner text", base::ok(copy_result));
+  const base::TimeTicks capture_start_time = clock_.NowTicks();
+  clock_.Advance(base::Milliseconds(42));
+  OnScreenshotTaken(std::move(verdict),
+                    /*did_match_high_confidence_allowlist=*/false,
+                    /*is_invalid_ip=*/false, "Suspicious inner text",
+                    base::ok(copy_result), capture_start_time);
   task_environment()->RunUntilIdle();
 
   VerifyExpectedCalls();
   ASSERT_TRUE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
                   .has_value());
-  SkBitmap decoded_bitmap = gfx::PNGCodec::Decode(base::as_byte_span(
-      *csd_host_->last_intelligent_scan_tab_screenshot_for_testing()));
+  const std::string& png_bytes =
+      *csd_host_->last_intelligent_scan_tab_screenshot_for_testing();
+  SkBitmap decoded_bitmap =
+      gfx::PNGCodec::Decode(base::as_byte_span(png_bytes));
   EXPECT_FALSE(decoded_bitmap.isNull());
   EXPECT_EQ(decoded_bitmap.width(), 10);
   EXPECT_EQ(decoded_bitmap.height(), 10);
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kSuccess, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 42, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", png_bytes.size(), 1);
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", false, 1);
 }
 
 TEST_F(ClientSideDetectionHostScamDetectionTest,
@@ -5941,16 +6168,24 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
   VerifyExpectedCalls();
   EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
                    .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kTabNotVisibleOrUrlChanged, 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
 }
 
 TEST_F(ClientSideDetectionHostScamDetectionTest,
        MultimodalScreenshotDiscardedWhenUrlChanged) {
   SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
   EXPECT_CALL(*intelligent_scan_delegate_,
-              StartIntelligentScan(_, "http://otherurl.com/", _))
+              StartIntelligentScan(_, "http://otherurl.com/", _, _))
       .WillOnce(
           [this](
               std::string rendered_text, std::string url,
+              std::optional<std::string> tab_screenshot,
               IntelligentScanDelegate::IntelligentScanDoneCallback callback) {
             IntelligentScanDelegate::IntelligentScanResult response;
             response.model_type = IntelligentScanDelegate::ModelType::kOnDevice;
@@ -5986,6 +6221,322 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
   VerifyExpectedCalls();
   EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
                    .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kTabNotVisibleOrUrlChanged, 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       MultimodalScreenshotCopyFromSurfaceFailureRecorded) {
+  SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
+  SetIntelligentScanCallback(/*should_return_response=*/true);
+  SetSendClientReportPhishingRequestCallback(
+      /*has_expected_brand_and_intent=*/true,
+      /*expected_no_info_reason=*/std::nullopt,
+      /*expected_llama_forced_trigger_info_trigger_url=*/std::nullopt,
+      /*returned_is_phishing=*/false,
+      /*returned_intelligent_scan_verdict=*/
+      IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  EXPECT_CALL(*intelligent_scan_delegate_,
+              ShouldShowScamWarning(std::optional<IntelligentScanVerdict>(
+                  IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE)))
+      .WillOnce(Return(false));
+
+  web_contents()->WasShown();
+
+  auto verdict = std::make_unique<ClientPhishingRequest>();
+  verdict->set_url(example_url_.spec());
+  verdict->set_client_score(0.8f);
+  verdict->set_is_phishing(false);
+  verdict->set_client_side_detection_type(
+      ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED);
+
+  OnScreenshotTaken(std::move(verdict),
+                    /*did_match_high_confidence_allowlist=*/false,
+                    /*is_invalid_ip=*/false, "Suspicious inner text",
+                    base::unexpected(content::CopyFromSurfaceError::kUnknown));
+
+  VerifyExpectedCalls();
+  EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
+                   .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kCopyFromSurfaceFailed, 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       MultimodalScreenshotCopyFromSurfaceTimeoutRecorded) {
+  feature_list_.InitAndEnableFeatureWithParameters(
+      kClientSideDetectionServerModelMultimodal,
+      {{kClientSideDetectionServerModelMultimodalCopyFromSurfaceTimeout.name,
+        "2s"}});
+  capturer_->set_next_result(
+      base::unexpected(content::CopyFromSurfaceError::kTimeout));
+  raw_delegate_->SetInnerText("Suspicious inner text");
+  SetIntelligentScanCallback(/*should_return_response=*/true,
+                             example_scam_score_,
+                             std::optional<std::string>(std::nullopt));
+  SetSendClientReportPhishingRequestCallback(
+      /*has_expected_brand_and_intent=*/true,
+      /*expected_no_info_reason=*/std::nullopt,
+      /*expected_llama_forced_trigger_info_trigger_url=*/std::nullopt,
+      /*returned_is_phishing=*/false,
+      /*returned_intelligent_scan_verdict=*/
+      IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  EXPECT_CALL(*intelligent_scan_delegate_,
+              ShouldShowScamWarning(std::optional<IntelligentScanVerdict>(
+                  IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE)))
+      .WillOnce(Return(false));
+
+  web_contents()->WasShown();
+
+  PhishingDetectionDone(/*is_phishing=*/false, /*client_score=*/0.8f,
+                        ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED,
+                        /*did_match_high_confidence_allowlist=*/false);
+  task_environment()->RunUntilIdle();
+
+  VerifyExpectedCalls();
+  EXPECT_EQ(capturer_->copy_count(), 1);
+  EXPECT_EQ(capturer_->last_timeout(), base::Seconds(2));
+  EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
+                   .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kCopyFromSurfaceTimedOut, 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       MultimodalScreenshotNegativeTimeoutClampedAndDisablesWatchdog) {
+  feature_list_.InitAndEnableFeatureWithParameters(
+      kClientSideDetectionServerModelMultimodal,
+      {{kClientSideDetectionServerModelMultimodalCopyFromSurfaceTimeout.name,
+        "-1s"}});
+  capturer_->set_defer_copy(true);
+  raw_delegate_->SetInnerText("Suspicious inner text");
+  SetIntelligentScanCallback(/*should_return_response=*/true);
+  SetSendClientReportPhishingRequestCallback(
+      /*has_expected_brand_and_intent=*/true,
+      /*expected_no_info_reason=*/std::nullopt,
+      /*expected_llama_forced_trigger_info_trigger_url=*/std::nullopt,
+      /*returned_is_phishing=*/false,
+      /*returned_intelligent_scan_verdict=*/
+      IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  EXPECT_CALL(*intelligent_scan_delegate_,
+              ShouldShowScamWarning(std::optional<IntelligentScanVerdict>(
+                  IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE)))
+      .WillOnce(Return(false));
+
+  web_contents()->WasShown();
+
+  PhishingDetectionDone(/*is_phishing=*/false, /*client_score=*/0.8f,
+                        ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED,
+                        /*did_match_high_confidence_allowlist=*/false);
+
+  EXPECT_EQ(capturer_->copy_count(), 1);
+  EXPECT_EQ(capturer_->last_timeout(), base::TimeDelta());
+
+  // Neither Viz nor the browser-side watchdog should time out when the timeout
+  // is disabled via a non-positive value.
+  task_environment()->FastForwardBy(base::Seconds(10));
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus", 0);
+
+  capturer_->FinishDeferredCopy();
+  task_environment()->RunUntilIdle();
+
+  VerifyExpectedCalls();
+  EXPECT_TRUE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
+                  .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kSuccess, 1);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       MultimodalScreenshotBrowserWatchdogTimesOutAndIgnoresLateCallback) {
+  SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
+  capturer_->set_defer_copy(true);
+  raw_delegate_->SetInnerText("Suspicious inner text");
+  SetIntelligentScanCallback(/*should_return_response=*/true,
+                             example_scam_score_,
+                             std::optional<std::string>(std::nullopt));
+  SetSendClientReportPhishingRequestCallback(
+      /*has_expected_brand_and_intent=*/true,
+      /*expected_no_info_reason=*/std::nullopt,
+      /*expected_llama_forced_trigger_info_trigger_url=*/std::nullopt,
+      /*returned_is_phishing=*/false,
+      /*returned_intelligent_scan_verdict=*/
+      IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  EXPECT_CALL(*intelligent_scan_delegate_,
+              ShouldShowScamWarning(std::optional<IntelligentScanVerdict>(
+                  IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE)))
+      .WillOnce(Return(false));
+
+  web_contents()->WasShown();
+
+  PhishingDetectionDone(/*is_phishing=*/false, /*client_score=*/0.8f,
+                        ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED,
+                        /*did_match_high_confidence_allowlist=*/false);
+
+  EXPECT_EQ(capturer_->copy_count(), 1);
+  EXPECT_EQ(capturer_->last_timeout(), base::Seconds(1));
+
+  // Before `timeout + 500ms` allowance (1.5s total), the browser watchdog stays
+  // armed so Viz has a chance to report its own timeout first.
+  task_environment()->FastForwardBy(base::Milliseconds(1400));
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus", 0);
+
+  // At 1.5s, the browser watchdog fires and unblocks `StartIntelligentScan`
+  // without a screenshot.
+  task_environment()->FastForwardBy(base::Milliseconds(100));
+  VerifyExpectedCalls();
+  EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
+                   .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kCopyFromSurfaceTimedOut, 1);
+
+  // A late callback arriving after the watchdog fired is ignored.
+  capturer_->FinishDeferredCopy();
+  task_environment()->RunUntilIdle();
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kCopyFromSurfaceTimedOut, 1);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       NavigationCancelsPendingMultimodalScreenshotWatchdog) {
+  SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
+  capturer_->set_defer_copy(true);
+  raw_delegate_->SetInnerText("Suspicious inner text");
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
+      .Times(0);
+
+  web_contents()->WasShown();
+
+  PhishingDetectionDone(/*is_phishing=*/false, /*client_score=*/0.8f,
+                        ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED,
+                        /*did_match_high_confidence_allowlist=*/false);
+  ASSERT_EQ(capturer_->copy_count(), 1);
+
+  GURL other_url("http://other.example.com/");
+  database_manager_->SetAllowlistLookupDetailsForUrl(other_url, false);
+  NavigateAndCommit(other_url);
+
+  task_environment()->FastForwardBy(base::Seconds(2));
+  capturer_->FinishDeferredCopy();
+  task_environment()->RunUntilIdle();
+
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus", 0);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       MultimodalScreenshotDroppedWhenExceedingMaxBytes) {
+  feature_list_.InitAndEnableFeatureWithParameters(
+      kClientSideDetectionServerModelMultimodal,
+      {{"MaxScreenshotBytes", "10"}});
+  SetIntelligentScanCallback(/*should_return_response=*/true,
+                             example_scam_score_,
+                             std::optional<std::string>(std::nullopt));
+  SetSendClientReportPhishingRequestCallback(
+      /*has_expected_brand_and_intent=*/true,
+      /*expected_no_info_reason=*/std::nullopt,
+      /*expected_llama_forced_trigger_info_trigger_url=*/std::nullopt,
+      /*returned_is_phishing=*/false,
+      /*returned_intelligent_scan_verdict=*/
+      IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  EXPECT_CALL(*intelligent_scan_delegate_,
+              ShouldShowScamWarning(std::optional<IntelligentScanVerdict>(
+                  IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE)))
+      .WillOnce(Return(false));
+
+  web_contents()->WasShown();
+
+  auto verdict = std::make_unique<ClientPhishingRequest>();
+  verdict->set_url(example_url_.spec());
+  verdict->set_client_score(0.8f);
+  verdict->set_is_phishing(false);
+  verdict->set_client_side_detection_type(
+      ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED);
+
+  SkBitmap bitmap;
+  bitmap.allocN32Pixels(10, 10);
+  bitmap.eraseColor(SK_ColorBLUE);
+  viz::CopyOutputBitmapWithMetadata copy_result;
+  copy_result.bitmap = bitmap;
+
+  OnScreenshotTaken(std::move(verdict),
+                    /*did_match_high_confidence_allowlist=*/false,
+                    /*is_invalid_ip=*/false, "Suspicious inner text",
+                    base::ok(copy_result));
+  task_environment()->RunUntilIdle();
+
+  VerifyExpectedCalls();
+  EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
+                   .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kSuccess, 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 1);
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize", true, 1);
+}
+
+TEST_F(ClientSideDetectionHostScamDetectionTest,
+       MultimodalScreenshotEmptyBitmapRecorded) {
+  SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
+  SetIntelligentScanCallback(/*should_return_response=*/true);
+  SetSendClientReportPhishingRequestCallback(
+      /*has_expected_brand_and_intent=*/true,
+      /*expected_no_info_reason=*/std::nullopt,
+      /*expected_llama_forced_trigger_info_trigger_url=*/std::nullopt,
+      /*returned_is_phishing=*/false,
+      /*returned_intelligent_scan_verdict=*/
+      IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE);
+  EXPECT_CALL(*intelligent_scan_delegate_,
+              ShouldShowScamWarning(std::optional<IntelligentScanVerdict>(
+                  IntelligentScanVerdict::INTELLIGENT_SCAN_VERDICT_SAFE)))
+      .WillOnce(Return(false));
+
+  web_contents()->WasShown();
+
+  auto verdict = std::make_unique<ClientPhishingRequest>();
+  verdict->set_url(example_url_.spec());
+  verdict->set_client_score(0.8f);
+  verdict->set_is_phishing(false);
+  verdict->set_client_side_detection_type(
+      ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED);
+
+  OnScreenshotTaken(std::move(verdict),
+                    /*did_match_high_confidence_allowlist=*/false,
+                    /*is_invalid_ip=*/false, "Suspicious inner text",
+                    base::ok(viz::CopyOutputBitmapWithMetadata{}));
+
+  VerifyExpectedCalls();
+  EXPECT_FALSE(csd_host_->last_intelligent_scan_tab_screenshot_for_testing()
+                   .has_value());
+  histogram_tester_.ExpectUniqueSample(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus",
+      MultimodalScreenshotCaptureStatus::kEmptyBitmap, 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 1);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
 }
 
 TEST_F(ClientSideDetectionHostScamDetectionTest,
@@ -6075,8 +6626,9 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
 TEST_F(ClientSideDetectionHostScamDetectionTest,
        EmptyInnerTextAndEmptyScreenshotDoesNotTriggerIntelligentScan) {
   SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
+  capturer_->set_next_result(viz::CopyOutputBitmapWithMetadata());
   raw_delegate_->ForceEmptyInnerText();
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -6089,6 +6641,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
   PhishingDetectionDone(/*is_phishing=*/false, /*client_score=*/0.0f,
                         ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED,
                         /*did_match_high_confidence_allowlist=*/false);
+  task_environment()->RunUntilIdle();
 
   VerifyExpectedCalls();
   VerifyGeneralScamDetectionHistograms(
@@ -6103,8 +6656,9 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
 TEST_F(ClientSideDetectionHostScamDetectionTest,
        ShortInnerTextAndEmptyScreenshotDoesNotTriggerIntelligentScan) {
   SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
+  capturer_->set_next_result(viz::CopyOutputBitmapWithMetadata());
   raw_delegate_->SetInnerText("text");
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -6117,6 +6671,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
   PhishingDetectionDone(/*is_phishing=*/false, /*client_score=*/0.0f,
                         ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED,
                         /*did_match_high_confidence_allowlist=*/false);
+  task_environment()->RunUntilIdle();
 
   VerifyExpectedCalls();
   VerifyGeneralScamDetectionHistograms(
@@ -6135,7 +6690,7 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
       switches::kEnableLowEndDeviceMode);
   SetFeatures({kClientSideDetectionServerModelMultimodal}, {});
   raw_delegate_->ForceEmptyInnerText();
-  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _))
+  EXPECT_CALL(*intelligent_scan_delegate_, StartIntelligentScan(_, _, _, _))
       .Times(0);
   SetSendClientReportPhishingRequestCallback(
       /*has_expected_brand_and_intent=*/false,
@@ -6150,6 +6705,12 @@ TEST_F(ClientSideDetectionHostScamDetectionTest,
                         /*did_match_high_confidence_allowlist=*/false);
 
   VerifyExpectedCalls();
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureStatus", 0);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureLatency", 0);
+  histogram_tester_.ExpectTotalCount(
+      "SBClientPhishing.Multimodal.ScreenshotCaptureSize", 0);
 }
 
 class ClientSideDetectionHostPriorityTest
@@ -6876,6 +7437,18 @@ TEST_F(ClientSideDetectionHostKeyboardLockUniformImageDelayTest,
   histogram_tester_.ExpectBucketCount(
       "SBClientPhishing.BlockingRequestType.VibrationApi",
       ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED, 1);
+}
+
+TEST_F(ClientSideDetectionHostTest,
+       GetPageTitleReturnsExplicitTitleAndOmitsSynthesizedUrl) {
+  // `WebContents::GetTitle()` synthesizes a fallback display title from the URL
+  // when no explicit title is set, whereas `GetPageTitle()` must return "".
+  EXPECT_FALSE(web_contents()->GetTitle().empty());
+  EXPECT_EQ("", csd_host_->GetPageTitle());
+
+  web_contents()->UpdateTitleForEntry(controller().GetLastCommittedEntry(),
+                                      u"Test Title");
+  EXPECT_EQ("Test Title", csd_host_->GetPageTitle());
 }
 
 }  // namespace safe_browsing

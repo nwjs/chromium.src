@@ -9,6 +9,7 @@
 
 #include "base/no_destructor.h"
 #include "build/build_config.h"
+#include "chrome/browser/themes/theme_service_aura_linux.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
@@ -275,8 +276,9 @@ gfx::Insets BrowserDesktopWindowTreeHostLinux::CalculateInsetsInDIP(
     return gfx::Insets();
   }
 
-  return static_cast<BrowserFrameView*>(browser_widget_->GetFrameView())
-      ->RestoredMirroredFrameBorderInsets();
+  BrowserFrameView* frame_view = browser_widget_->GetFrameView();
+  return frame_view ? frame_view->RestoredMirroredFrameBorderInsets()
+                    : gfx::Insets();
 }
 
 void BrowserDesktopWindowTreeHostLinux::OnWindowStateChanged(

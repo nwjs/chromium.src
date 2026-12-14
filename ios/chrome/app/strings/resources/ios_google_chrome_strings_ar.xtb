@@ -97,7 +97,7 @@
 <translation id="292371311537977079">‏إعدادات Chrome</translation>
 <translation id="2923827943290349720">‏قفل علامات التبويب في وضع التصفّح المتخفي عند إغلاق Chrome</translation>
 <translation id="2940565985148833945">‏نصيحة من Chrome: البحث باستخدام "عدسة Google"</translation>
-<translation id="2957447865124070833">‏اختيار <ph name="BEGIN_BOLD" />Chrome<ph name="END_BOLD" /></translation>
+<translation id="2957447865124070833">‏اختَر <ph name="BEGIN_BOLD" />Chrome<ph name="END_BOLD" /></translation>
 <translation id="2986402782150919988">‏إضافة الإشارات المرجعية إلى متصفِّح Chrome</translation>
 <translation id="3027236223714901838">‏للحفاظ على أمان مفاتيح المرور، عليك أولاً إنشاء رقم تعريف شخصي للاسترداد.
 
@@ -166,7 +166,7 @@
 <translation id="4798859546468762093">‏للحصول على خيارات مخصَّصة والاستفادة من ميزات أخرى، يمكنك تضمين متصفّح Chrome في "<ph name="FEATURE_NAME_1" />" و<ph name="FEATURE_NAME_2" /></translation>
 <translation id="4807700370495020449">‏يمكنك تسجيل الدخول إلى هذا الموقع الإلكتروني وإلى Chrome للوصول إلى معلوماتك المحفوظة وغيرها على جميع أجهزتك</translation>
 <translation id="4819268619367838612">‏للمساعدة في تحسين التطبيق، يرسِل متصفِّح Chrome بيانات الاستخدام والأعطال إلى Google. <ph name="BEGIN_LINK" />إدارة<ph name="END_LINK" /></translation>
-<translation id="4830799082179398588">‏هل تريد أن يكون Chrome المتصفِّح التلقائي؟</translation>
+<translation id="4830799082179398588">‏جعل Chrome المتصفّح التلقائي؟</translation>
 <translation id="484033449593719797">‏غير متاح على الإصدار التجريبي من Chrome</translation>
 <translation id="4840404732697892756">‏لا يستطيع "مدير كلمات المرور في Google" التأكد من كلمات المرور إلّا عند تسجيل الدخول باستخدام حسابك على Google.</translation>
 <translation id="4903674399067644695">‏تعرض لك هذه القائمة اقتراحات حول كيفية الاستفادة إلى أقصى حدّ من Chrome.</translation>
@@ -310,12 +310,13 @@
 <translation id="7660356333829433649">‏يمكنك الرجوع إلى هذه الصفحة للحصول على المزيد من النصائح المفيدة للاستفادة إلى أقصى حدّ من Chrome.</translation>
 <translation id="7662994914830945754">‏للاطّلاع على علامات التبويب من أي جهاز تستخدم فيه Chrome، سجِّل الدخول وفعِّل المزامنة.</translation>
 <translation id="767157537088426800">‏يمكنك تسجيل الدخول إلى هذا الموقع الإلكتروني وإلى Chrome للوصول إلى كلمات المرور وغيرها على جميع أجهزتك</translation>
-<translation id="7693590760643069321">‏يمكنك الآن استخدام Chrome في أي وقت تنقر فيه على الروابط في الرسائل والمستندات والتطبيقات الأخرى.</translation>
+<translation id="7693590760643069321">‏يمكنك الآن استخدام Chrome كلما نقرت على الروابط في الرسائل والمستندات والتطبيقات الأخرى.</translation>
 <translation id="7698568245838009292">‏متصفِّح Chrome يريد الوصول إلى الكاميرا</translation>
 <translation id="7707877166818730835">‏فتح آخر علامة تبويب في Chrome</translation>
 <translation id="7747746207470479571">‏للوصول بسهولة إلى كلمات المرور ومفاتيح المرور، ما عليك سوى استخدام ميزة "الملء التلقائي" في Chrome</translation>
 <translation id="776305366874821582">‏يمكنك الوصول إلى Chrome بشكل أسرع من خلال شريط التطبيقات في الشاشة الرئيسية على هاتف iPhone.</translation>
 <translation id="7780154209050837198">‏للاستفادة إلى أقصى حدّ من Chrome، سجِّل الدخول إلى متصفِّح Chrome باستخدام حسابك على Google.</translation>
+<translation id="778331955594035129">‏يحتاج Chrome إلى إذن تحديد الموقع الجغرافي من أجل هذا الموقع الإلكتروني.</translation>
 <translation id="7787205077729386167">‏افتح إعدادات Chrome في نظام التشغيل iOS، ثم انقر على "تطبيق المتصفِّح التلقائي" واختَر Chrome.</translation>
 <translation id="778855399387580014">‏يمكنك بدء البحث في علامة تبويب Chrome جديدة.</translation>
 <translation id="7792140019572081272">‏يحمي Chrome بياناتك الحسّاسة باستخدام ميزة "التعرُّف على الوجه".</translation>
@@ -329,6 +330,7 @@
 <translation id="8018153653741938705">‏الحفاظ على أمانك باستخدام Google Chrome</translation>
 <translation id="8022947259858476807">‏يمكنك استخدام Chrome كمتصفّح تلقائي لفتح الروابط والبحث من خلال التطبيقات المصغَّرة وملء كلمات المرور تلقائيًا في التطبيقات الأخرى.</translation>
 <translation id="804638182476029347">‏السماح لإشعارات Chrome بعرض تنبيهات حول انخفاض الأسعار</translation>
+<translation id="8051480003988100876">‏الحصول على نصائح حول Chrome</translation>
 <translation id="8065292699993359127">‏فتح عناوين URL في وضع التصفُّح المتخفي من Chrome</translation>
 <translation id="8069507567842347179">‏سبق أن تم تتبُّع هذا الطرد على Chrome.</translation>
 <translation id="8136856065410661948">‏سيتم استخدام هذه البيانات لإنشاء الأحداث في Apple Calendar (تطبيق "التقويم" من Apple) من Chrome و"عدسة Google".</translation>

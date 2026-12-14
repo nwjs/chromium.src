@@ -26,6 +26,17 @@ chromium-metrics-reviews@google.com.
 
 <enums>
 
+<!-- LINT.IfChange(AimPromoQueryHint) -->
+
+<enum name="AimPromoQueryHint">
+  <int value="0" label="None"/>
+  <int value="1" label="EduHomework"/>
+  <int value="2" label="EduConceptual"/>
+  <int value="3" label="HowToWebApp"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/contextual_tasks/search_journey_tracker.h:AimPromoQueryHint) -->
+
 <enum name="ContextualTasksContextDeterminationStatus">
   <int value="0" label="Success"/>
   <int value="1" label="Embedder not available"/>
@@ -92,6 +103,16 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/contextual_tasks/contextual_tasks_utils.h:ContextualTasksLinkOpenDisposition) -->
 
+<!-- LINT.IfChange(ContextualTasksPageState) -->
+
+<enum name="ContextualTasksPageState">
+  <int value="0" label="Unknown"/>
+  <int value="1" label="Zero state"/>
+  <int value="2" label="Active thread"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h:ContextualTasksPageState) -->
+
 <!-- LINT.IfChange(ContextualTasksPermanentToolbarButtonThreadAction) -->
 
 <enum name="ContextualTasksPermanentToolbarButtonThreadAction">
@@ -100,6 +121,18 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h:ContextualTasksPermanentToolbarButtonThreadAction) -->
+
+<!-- LINT.IfChange(ContextualTasksPermissionChipType) -->
+
+<enum name="ContextualTasksPermissionChipType">
+  <int value="0" label="Permission request"/>
+  <int value="1" label="Quiet permission request"/>
+  <int value="2" label="In-use activity indicator"/>
+  <int value="3" label="Blocked activity indicator"/>
+  <int value="4" label="System-blocked activity indicator"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/contextual_tasks/contextual_tasks_permission_controller.h:ContextualTasksPermissionChipType) -->
 
 <!-- LINT.IfChange(ContextualTasksRemovedContextReason) -->
 
@@ -142,6 +175,39 @@ chromium-metrics-reviews@google.com.
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h:ContextualTasksThreadContextLibraryUpdateOutcome) -->
+
+<!-- LINT.IfChange(SearchJourneyCueOutcome) -->
+
+<enum name="SearchJourneyCueOutcome">
+  <int value="0" label="No cue"/>
+  <int value="1" label="Anchored message clicked"/>
+  <int value="2" label="Anchored message collapsed, then clicked"/>
+  <int value="3" label="Anchored message ignored"/>
+  <int value="4" label="Chip clicked"/>
+  <int value="5" label="Chip ignored"/>
+  <int value="6" label="Anchored message dismissed"/>
+  <int value="7" label="Chip dismissed"/>
+  <int value="8" label="Anchored message settings opened"/>
+  <int value="9" label="Chip settings opened"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/contextual_tasks/search_journey_tracker.h:SearchJourneyCueOutcome) -->
+
+<!-- LINT.IfChange(SearchJourneyEndReason) -->
+
+<enum name="SearchJourneyEndReason">
+  <int value="0" label="Restored"/>
+  <int value="1" label="Expired"/>
+  <int value="2" label="Source tab navigated"/>
+  <int value="3" label="Source tab closed or discarded"/>
+  <int value="4" label="Replaced by new search"/>
+  <int value="5" label="Intermediate tab"/>
+  <int value="6" label="State cleared (e.g. default search provider changed)"/>
+  <int value="7" label="Cue dismissed"/>
+  <int value="8" label="Cue settings opened"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/contextual_tasks/search_journey_tracker.h:SearchJourneyEndReason) -->
 
 </enums>
 

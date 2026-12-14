@@ -35,7 +35,6 @@
 #include "components/signin/public/base/tink_key.pb.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/time.h"
 #include "components/sync/protocol/device_info_specifics.pb.h"
 #include "components/sync/protocol/entity_specifics.pb.h"
@@ -73,6 +72,7 @@ using syncer::DataTypeSet;
 using testing::AllOf;
 using testing::Contains;
 using testing::ElementsAre;
+using testing::ExplainMatchResult;
 using testing::IsEmpty;
 using testing::IsSupersetOf;
 using testing::Not;
@@ -104,9 +104,21 @@ MATCHER_P(HasInterestedDataType, expected_data_type, "") {
 }
 
 MATCHER_P(HasPersonalContextFields, matcher, "") {
-  return testing::ExplainMatchResult(
+  return ExplainMatchResult(
       matcher, arg.specifics().device_info().personal_context_fields(),
       result_listener);
+}
+
+MATCHER_P(HasSendTabToSelfReceivingEnabled, expected_enabled, "") {
+  const sync_pb::FeatureSpecificFields& feature_fields =
+      arg.specifics().device_info().feature_fields();
+  if (!feature_fields.has_send_tab_to_self_receiving_enabled()) {
+    *result_listener << "which does not set send_tab_to_self_receiving_enabled";
+    return false;
+  }
+  return ExplainMatchResult(expected_enabled,
+                            feature_fields.send_tab_to_self_receiving_enabled(),
+                            result_listener);
 }
 
 std::string CacheGuidForSuffix(int suffix) {
@@ -208,8 +220,6 @@ class SingleClientDeviceInfoSyncTest
     std::vector<base::test::FeatureRefAndParams> enabled_features;
     std::vector<base::test::FeatureRef> disabled_features;
     if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      enabled_features.emplace_back(syncer::kReplaceSyncPromosWithSignInPromos,
-                                    base::FieldTrialParams{});
       enabled_features.emplace_back(
           switches::kSyncEnableBookmarksInTransportMode,
           base::FieldTrialParams{});
@@ -329,12 +339,15 @@ IN_PROC_BROWSER_TEST_P(SingleClientDeviceInfoSyncTest,
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
+// Verifies that the local Chrome browser commits its `DeviceInfo` entity to the
+// server with `send_tab_to_self_receiving_enabled` set to `true`.
 IN_PROC_BROWSER_TEST_P(SingleClientDeviceInfoSyncTest, CommitLocalDevice) {
   ASSERT_TRUE(SetupSync());
 
   // The local device should eventually be committed to the server.
   EXPECT_TRUE(ServerDeviceInfoMatchChecker(
-                  ElementsAre(HasCacheGuid(GetLocalCacheGuid())))
+                  ElementsAre(AllOf(HasCacheGuid(GetLocalCacheGuid()),
+                                    HasSendTabToSelfReceivingEnabled(true))))
                   .Wait());
 }
 

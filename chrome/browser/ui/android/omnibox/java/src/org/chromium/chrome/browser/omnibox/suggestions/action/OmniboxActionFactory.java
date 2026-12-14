@@ -9,11 +9,12 @@ import org.jni_zero.JniType;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.components.omnibox.SuggestTemplateInfoProto.SuggestTemplateInfo;
+import org.chromium.components.omnibox.SuggestTemplateInfoProtoIntDef.ActionType;
 import org.chromium.components.omnibox.action.ActionPresentationMode;
 import org.chromium.components.omnibox.action.OmniboxAction;
 import org.chromium.components.omnibox.action.OmniboxPedalId;
 import org.chromium.components.search_engines.StarterPackId;
+import org.chromium.url.GURL;
 
 /** A factory creating the OmniboxAction instances. */
 @NullMarked
@@ -41,6 +42,16 @@ public class OmniboxActionFactory {
     }
 
     @CalledByNative
+    public static OmniboxAction buildOmniboxContextualSearchFulfillmentAction(
+            long nativeInstance,
+            @JniType("std::u16string") String hint,
+            @JniType("std::u16string") String accessibilityHint,
+            @JniType("GURL") GURL fulfillmentUrl) {
+        return new OmniboxContextualSearchFulfillmentAction(
+                nativeInstance, hint, accessibilityHint, fulfillmentUrl);
+    }
+
+    @CalledByNative
     public static @Nullable OmniboxAction buildOmniboxPedal(
             long nativeInstance,
             String hint,
@@ -65,12 +76,11 @@ public class OmniboxActionFactory {
             long nativeInstance,
             String hint,
             String accessibilityHint,
-            /* SuggestTemplateInfo.TemplateAction.ActionType */ int actionType,
+            @ActionType int actionType,
             String actionUri,
             int tabId,
             @ActionPresentationMode int presentationMode) {
-        if (actionType == SuggestTemplateInfo.TemplateAction.ActionType.CALL_VALUE
-                && !sDialerAvailable) {
+        if (actionType == ActionType.CALL && !sDialerAvailable) {
             return null;
         }
 

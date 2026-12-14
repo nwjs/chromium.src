@@ -14,18 +14,21 @@
 #include "content/browser/preloading/prefetch/prefetch_features.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/navigation_request_info.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
 #include "content/browser/service_worker/service_worker_loader_helpers.h"
 #include "content/browser/service_worker/service_worker_main_resource_handle.h"
 #include "content/browser/service_worker/service_worker_object_host.h"
+#include "content/browser/service_worker/service_worker_security_utils.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/origin_util.h"
 #include "content/public/common/url_constants.h"
 #include "net/base/url_util.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
 
 namespace content {
@@ -51,18 +54,53 @@ bool SchemeMaySupportRedirectingToHTTPS(BrowserContext* browser_context,
 #endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
+bool CanInheritControllerFromParent(
+    const GURL& blob_url,
+    base::WeakPtr<ServiceWorkerClient> parent_service_worker_client) {
+  if (!blob_url.SchemeIsBlob() || !parent_service_worker_client) {
+    return false;
+  }
+  return service_worker_security_utils::
+      AreOriginsCompatibleForServiceWorkerClient(
+          url::Origin::Create(blob_url),
+          parent_service_worker_client->key().origin());
+}
+
 // Returns true if a ServiceWorkerMainResourceLoaderInterceptor should be
 // created for a worker with this |url|.
 bool ShouldCreateForWorker(
     const GURL& url,
     base::WeakPtr<ServiceWorkerClient> parent_service_worker_client) {
-  // Blob URL can be controlled by a parent's controller.
-  if (url.SchemeIsBlob() && parent_service_worker_client) {
+  // Blob URL can be controlled by a parent's controller if they have the same
+  // origin.
+  if (CanInheritControllerFromParent(url,
+                                     std::move(parent_service_worker_client))) {
     return true;
   }
   // Create the handler even for insecure HTTP since it's used in the
   // case of redirect to HTTPS.
   return url.SchemeIsHTTPOrHTTPS() || OriginCanAccessServiceWorkers(url);
+}
+
+// Returns false if a worker with `worker_storage_key` hosted in `process_id`
+// must never match `request_url`'s service worker registrations: a worker with
+// an opaque StorageKey origin (e.g. created by a sandboxed frame), a
+// cross-origin `request_url` (unless `--disable-web-security` is enabled for
+// non-blob URLs), or a process that is not allowed to access the origin's data.
+bool CanWorkerAccessServiceWorkers(ChildProcessId process_id,
+                                   const blink::StorageKey& worker_storage_key,
+                                   const GURL& request_url) {
+  if (worker_storage_key.origin().opaque()) {
+    return false;
+  }
+  if (!worker_storage_key.origin().IsSameOriginWith(
+          url::Origin::Create(request_url)) &&
+      (request_url.SchemeIsBlob() ||
+       !service_worker_security_utils::IsWebSecurityDisabled())) {
+    return false;
+  }
+  return ChildProcessSecurityPolicyImpl::GetInstance()->CanAccessDataForOrigin(
+      process_id.GetUnsafeValue(), worker_storage_key.origin());
 }
 
 }  // namespace
@@ -180,6 +218,7 @@ ServiceWorkerMainResourceLoaderInterceptor::CreateForWorker(
     const net::IsolationInfo& isolation_info,
     ChildProcessId process_id,
     const DedicatedOrSharedWorkerToken& worker_token,
+    const blink::StorageKey& worker_storage_key,
     base::WeakPtr<ServiceWorkerMainResourceHandle> navigation_handle) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
@@ -196,6 +235,11 @@ ServiceWorkerMainResourceLoaderInterceptor::CreateForWorker(
   }
 
   if (!navigation_handle->context_wrapper()->context()) {
+    return nullptr;
+  }
+
+  if (!CanWorkerAccessServiceWorkers(process_id, worker_storage_key,
+                                     resource_request.url)) {
     return nullptr;
   }
 
@@ -223,7 +267,7 @@ ServiceWorkerMainResourceLoaderInterceptor::CreateForWorker(
   }
 
   return base::WrapUnique(new ServiceWorkerMainResourceLoaderInterceptor(
-      std::move(navigation_handle)));
+      std::move(navigation_handle), worker_storage_key));
 }
 
 ServiceWorkerMainResourceLoaderInterceptor::
@@ -241,10 +285,24 @@ void ServiceWorkerMainResourceLoaderInterceptor::MaybeCreateLoader(
 
   ServiceWorkerContextCore* context_core =
       handle_->context_wrapper()->context();
-  if (!context_core || !browser_context) {
+  if (!context_core || !browser_context || !handle_->service_worker_client()) {
     CompleteWithoutLoader(std::move(loader_callback),
                           handle_->service_worker_client());
     return;
+  }
+
+  if (handle_->service_worker_client()->IsContainerForWorkerClient()) {
+    CHECK(worker_storage_key_.has_value(), base::NotFatalUntil::M160);
+    if (!ShouldCreateForWorker(tentative_resource_request.url,
+                               handle_->parent_service_worker_client()) ||
+        !CanWorkerAccessServiceWorkers(
+            handle_->service_worker_client()->GetProcessId(),
+            *worker_storage_key_, tentative_resource_request.url)) {
+      handle_->ResetServiceWorkerClient();
+      CompleteWithoutLoader(std::move(loader_callback),
+                            /*service_worker_client=*/nullptr);
+      return;
+    }
   }
 
   if ((tentative_resource_request.destination ==
@@ -259,8 +317,8 @@ void ServiceWorkerMainResourceLoaderInterceptor::MaybeCreateLoader(
     // https://w3c.github.io/ServiceWorker/#control-and-use-worker-client
     base::WeakPtr<ServiceWorkerClient> parent_service_worker_client =
         handle_->parent_service_worker_client();
-    if (parent_service_worker_client &&
-        tentative_resource_request.url.SchemeIsBlob()) {
+    if (CanInheritControllerFromParent(tentative_resource_request.url,
+                                       parent_service_worker_client)) {
       handle_->service_worker_client()->InheritControllerFrom(
           *parent_service_worker_client,
           net::SimplifyUrlForRequest(tentative_resource_request.url));
@@ -323,8 +381,10 @@ void ServiceWorkerMainResourceLoaderInterceptor::CompleteWithoutLoader(
 
 ServiceWorkerMainResourceLoaderInterceptor::
     ServiceWorkerMainResourceLoaderInterceptor(
-        base::WeakPtr<ServiceWorkerMainResourceHandle> handle)
-    : handle_(std::move(handle)) {
+        base::WeakPtr<ServiceWorkerMainResourceHandle> handle,
+        std::optional<blink::StorageKey> worker_storage_key)
+    : handle_(std::move(handle)),
+      worker_storage_key_(std::move(worker_storage_key)) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
   CHECK(handle_, base::NotFatalUntil::M159);
   CHECK(handle_->scoped_service_worker_client());

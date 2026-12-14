@@ -28,6 +28,7 @@
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/search/search.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -133,6 +134,18 @@ BASE_FEATURE(kWebUIOmniboxAimPopupDisableAnimation, DISABLED);
 BASE_FEATURE(kWebUIOmniboxFullPopupDoubleClick, ENABLED);
 // If enabled, enables OmniboxEverywhere popup triggered by shortcut.
 BASE_FEATURE(kOmniboxEverywhere, DISABLED);
+// If enabled, defers creating the Omnibox Everywhere status tray icon and
+// context menu during `Profile` initialization until browser startup is
+// complete.
+BASE_FEATURE(kOmniboxEverywhereDeferStatusIcon, ENABLED);
+// Kill switch. If enabled, Omnibox Everywhere drags its window from
+// WebContentsDelegate::PreHandleMouseEvent() on all platforms. If disabled,
+// it falls back to the legacy Aura pre-target handler and macOS HTCAPTION.
+BASE_FEATURE(kOmniboxEverywherePreHandleMouseDrag, ENABLED);
+// If enabled, shows the Send Feedback item in OmniboxEverywhere menus for
+// dogfooders/teamfooders (targeted via g/loomnibox-dogfood and
+// g/loomnibox-teamfood).
+BASE_FEATURE(kOmniboxEverywhereDogfoodFeedback, DISABLED);
 // If enabled, submitting a query with screenshots attached in Omnibox
 // Everywhere opens the result in a new browser window aligned with the
 // Omnibox Everywhere popup.
@@ -165,7 +178,7 @@ const base::FeatureParam<bool> kOmniboxEverywhereProfilePickerParam{
 // Controls showing most visited tiles in OmniboxEverywhere.
 const base::FeatureParam<bool> kOmniboxEverywhereMostVisitedParam{
     &kOmniboxEverywhere, "MostVisited", true};
-// Controls whether small Loomnibox (480px width) is enabled.
+// Controls whether small Loomnibox (408px width) is enabled.
 const base::FeatureParam<bool> kOmniboxEverywhereSmallLoomniboxParam{
     &kOmniboxEverywhere, "smallLoomnibox", false};
 // Controls whether dynamic sizing is enabled for OmniboxEverywhere.
@@ -241,7 +254,7 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
   image_upload->set_image_compression_quality(40);
   image_upload->set_mime_types_allowed(
       "image/avif,image/bmp,image/jpeg,image/png,image/webp,image/heif,image/"
-      "heic");
+      "heic,.heic,.heif");
 
   auto* attachment_upload = composebox->mutable_attachment_upload();
   // File upload size limit: 100 MiB.
@@ -343,6 +356,16 @@ bool IsWebUIOmniboxInBrowserViewEnabled() {
          kWebUIOmniboxFullPopupUseBrowserView.Get();
 }
 
+bool ShouldHostUnboundedOmniboxInLocationBar() {
+  // TODO(crbug.com/584371333): WebUILocationBar doesn't host the omnibox in
+  // the location bar yet.
+  // The page needs HTMLElement.showUnboundedElement() to pop its dropdown out
+  // of the location bar. Without it the dropdown would be clipped.
+  return internal::IsWebUIOmniboxFullPopupEnabled() &&
+         kWebUIOmniboxFullPopupHostUnboundedInLocationBar.Get() &&
+         base::FeatureList::IsEnabled(blink::features::kUnboundedElement);
+}
+
 bool IsAimPopupFeatureEnabled() {
   return base::FeatureList::IsEnabled(internal::kWebUIOmniboxAimPopup);
 }
@@ -363,7 +386,10 @@ bool ShouldDrawAimShadowInWebUI() {
 }
 
 bool ShouldDrawFullPopupShadowInWebUI() {
-  return base::FeatureList::IsEnabled(kOmniboxFullWebUIShadow);
+  // In the location bar the page fills the location bar, so it reserves no
+  // shadow padding. The popped-out dropdown draws its own shadow in CSS.
+  return base::FeatureList::IsEnabled(kOmniboxFullWebUIShadow) &&
+         !ShouldHostUnboundedOmniboxInLocationBar();
 }
 
 bool ShouldDeferAimShowUntilVisualStateReady() {
@@ -578,6 +604,9 @@ const base::FeatureParam<bool> kContextButtonShowSuggestionLabel{
     "Omnibox_ContextButtonShowSuggestionLabel", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupUseBrowserView{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_UseBrowserView", false};
+const base::FeatureParam<bool> kWebUIOmniboxFullPopupHostUnboundedInLocationBar{
+    &internal::kWebUIOmniboxFullPopup, "Omnibox_HostUnboundedInLocationBar",
+    false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupMultiline{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_Multiline", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupDogfoodFeedback{

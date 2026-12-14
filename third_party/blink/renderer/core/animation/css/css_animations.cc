@@ -35,6 +35,7 @@
 #include <ranges>
 #include <tuple>
 
+#include "base/memory/values_equivalent.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_computed_effect_timing.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_timeline_range_offset.h"
@@ -1675,6 +1676,58 @@ bool TimelineTriggerRangeBoundariesUnchanged(
                                         new_active_range_end);
 }
 
+namespace {
+
+// Holds the range boundaries declared by the timeline-trigger at |index| in
+// |data|, for comparing an existing trigger with its CSS declaration (and for
+// creating a replacement trigger when they differ).
+struct TimelineTriggerBoundaries {
+  STACK_ALLOCATED();
+
+ public:
+  TimelineTriggerBoundaries(const CSSAnimationData& data,
+                            wtf_size_t index,
+                            float zoom)
+      : activation_start(Animation::ToRangeBoundary(
+            CSSAnimationData::GetRepeated(
+                data.TimelineTriggerActivationRangeStartList(),
+                index),
+            zoom)),
+        activation_end(Animation::ToRangeBoundary(
+            CSSAnimationData::GetRepeated(
+                data.TimelineTriggerActivationRangeEndList(),
+                index),
+            zoom)),
+        active_start(Animation::ToRangeBoundary(
+            CSSAnimationData::GetRepeated(
+                data.TimelineTriggerActiveRangeStartList(),
+                index),
+            zoom)),
+        active_end(Animation::ToRangeBoundary(
+            CSSAnimationData::GetRepeated(
+                data.TimelineTriggerActiveRangeEndList(),
+                index),
+            zoom)) {}
+
+  Animation::RangeBoundary* activation_start;
+  Animation::RangeBoundary* activation_end;
+  Animation::RangeBoundary* active_start;
+  Animation::RangeBoundary* active_end;
+};
+
+// Returns true if |trigger| uses |timeline| and |boundaries|, i.e. it still
+// matches its CSS declaration.
+bool TimelineTriggerMatches(TimelineTrigger& trigger,
+                            AnimationTimeline* timeline,
+                            const TimelineTriggerBoundaries& boundaries) {
+  return trigger.GetTimelineInternal() == timeline &&
+         TimelineTriggerRangeBoundariesUnchanged(
+             &trigger, boundaries.activation_start, boundaries.activation_end,
+             boundaries.active_start, boundaries.active_end);
+}
+
+}  // namespace
+
 // TODO(crbug.com/473568234): This function constructs only a single
 // TimelineTriggerRange for a TimelineTrigger object. When we support multiple
 // timelines, it should construct more than one TimelineTriggerRange.
@@ -1690,51 +1743,74 @@ TimelineTrigger* CSSAnimations::ComputeTimelineTrigger(
   AnimationTimeline* new_timeline =
       ComputeTimeline(element, data->GetTimelineTriggerSource(animation_index),
                       update, existing_timeline);
+  TimelineTriggerBoundaries boundaries(*data, animation_index, zoom);
 
-  const std::optional<TimelineOffset>& new_activation_start_offset =
-      CSSAnimationData::GetRepeated(
-          data->TimelineTriggerActivationRangeStartList(), animation_index);
-  const std::optional<TimelineOffset>& new_activation_end_offset =
-      CSSAnimationData::GetRepeated(
-          data->TimelineTriggerActivationRangeEndList(), animation_index);
-  const TimelineOffsetOrAuto& new_active_start_offset =
-      CSSAnimationData::GetRepeated(data->TimelineTriggerActiveRangeStartList(),
-                                    animation_index);
-  const TimelineOffsetOrAuto& new_active_end_offset =
-      CSSAnimationData::GetRepeated(data->TimelineTriggerActiveRangeEndList(),
-                                    animation_index);
-
-  Animation::RangeBoundary* new_activation_range_start =
-      Animation::ToRangeBoundary(new_activation_start_offset, zoom);
-  Animation::RangeBoundary* new_activation_range_end =
-      Animation::ToRangeBoundary(new_activation_end_offset, zoom);
-  Animation::RangeBoundary* new_active_range_start =
-      Animation::ToRangeBoundary(new_active_start_offset, zoom);
-  Animation::RangeBoundary* new_active_range_end =
-      Animation::ToRangeBoundary(new_active_end_offset, zoom);
-
-  bool need_new_trigger = !existing_trigger ||
-                          existing_timeline != new_timeline ||
-                          !TimelineTriggerRangeBoundariesUnchanged(
-                              existing_trigger, new_activation_range_start,
-                              new_activation_range_end, new_active_range_start,
-                              new_active_range_end);
-
-  if (need_new_trigger) {
-    TimelineTriggerRange* range = MakeGarbageCollected<TimelineTriggerRange>(
-        new_timeline, new_activation_range_start, new_activation_range_end,
-        new_active_range_start, new_active_range_end);
-
-    HeapVector<Member<TimelineTriggerRange>> ranges;
-    ranges.push_back(range);
-
-    TimelineTriggerRangeList* range_list =
-        MakeGarbageCollected<TimelineTriggerRangeList>(ranges);
-
-    return MakeGarbageCollected<TimelineTrigger>(range_list);
+  if (existing_trigger &&
+      TimelineTriggerMatches(*existing_trigger, new_timeline, boundaries)) {
+    return existing_trigger;
   }
 
-  return existing_trigger;
+  TimelineTriggerRange* range = MakeGarbageCollected<TimelineTriggerRange>(
+      new_timeline, boundaries.activation_start, boundaries.activation_end,
+      boundaries.active_start, boundaries.active_end);
+
+  HeapVector<Member<TimelineTriggerRange>> ranges;
+  ranges.push_back(range);
+
+  TimelineTriggerRangeList* range_list =
+      MakeGarbageCollected<TimelineTriggerRangeList>(ranges);
+
+  return MakeGarbageCollected<TimelineTrigger>(range_list);
+}
+
+// static
+void CSSAnimations::CalculateNamedTriggerUpdate(
+    CSSAnimationUpdate& update,
+    Element& animating_element,
+    const ComputedStyleBuilder& style_builder) {
+  // Check for declared names that don't have a matching existing trigger.
+  const CSSAnimationData* data = style_builder.Animations();
+  if (data) {
+    const HeapVector<Member<const ScopedCSSName>>& names =
+        data->TimelineTriggerNameList();
+    for (wtf_size_t i = 0; i < names.size(); i++) {
+      if (!names[i]) {
+        continue;
+      }
+      auto* trigger =
+          DynamicTo<TimelineTrigger>(animating_element.NamedTrigger(names[i]));
+      if (trigger &&
+          TimelineTriggerMatches(
+              *trigger,
+              ComputeTimeline(&animating_element,
+                              data->GetTimelineTriggerSource(i), update,
+                              trigger->GetTimelineInternal()),
+              TimelineTriggerBoundaries(*data, i,
+                                        style_builder.EffectiveZoom()))) {
+        continue;
+      }
+      update.SetNeedsNamedTriggerUpdate();
+      return;
+    }
+  }
+
+  // Check for existing triggers that no longer match a declared name.
+  if (const NamedAnimationTriggerMap* existing_triggers =
+          animating_element.NamedTriggers()) {
+    if (!existing_triggers->empty() && !data) {
+      update.SetNeedsNamedTriggerUpdate();
+      return;
+    }
+    for (const auto& entry : *existing_triggers) {
+      if (std::ranges::none_of(data->TimelineTriggerNameList(),
+                               [&](const Member<const ScopedCSSName>& name) {
+                                 return base::ValuesEquivalent(name, entry.key);
+                               })) {
+        update.SetNeedsNamedTriggerUpdate();
+        return;
+      }
+    }
+  }
 }
 
 CSSAnimations::CSSAnimations() = default;
@@ -1809,6 +1885,7 @@ void CSSAnimations::CalculateCompositorAnimationUpdate(
     Element& animating_element,
     Element& element,
     const ComputedStyle& style,
+    const ComputedStyle* old_style,
     const ComputedStyle* parent_style,
     bool was_viewport_resized,
     bool force_update) {
@@ -1819,10 +1896,10 @@ void CSSAnimations::CalculateCompositorAnimationUpdate(
   // do not need to update the compositor-side animations. The compositor is
   // already changing the same properties and as such this update would provide
   // no new information.
-  if (!element_animations || element_animations->IsAnimationStyleChange())
+  if (!element_animations || element_animations->IsAnimationStyleChange()) {
     return;
+  }
 
-  const ComputedStyle* old_style = animating_element.GetComputedStyle();
   if (!old_style || old_style->IsEnsuredInDisplayNone() ||
       (!old_style->HasCurrentCompositableAnimation() &&
        !element_animations->HasCompositedPaintWorkletAnimation())) {
@@ -1893,6 +1970,7 @@ void CSSAnimations::CalculateAnimationUpdate(
     Element& animating_element,
     Element& element,
     const ComputedStyleBuilder& style_builder,
+    const ComputedStyle* old_style,
     const ComputedStyle* parent_style,
     StyleResolver* resolver,
     bool can_trigger_animations) {
@@ -1918,7 +1996,6 @@ void CSSAnimations::CalculateAnimationUpdate(
 
   // Rebuild the keyframe model for a CSS animation if it may have been
   // invalidated by a change to the text direction or writing mode.
-  const ComputedStyle* old_style = animating_element.GetComputedStyle();
   bool logical_property_mapping_change =
       !old_style || old_style->GetWritingDirection() != writing_direction;
 
@@ -2072,7 +2149,8 @@ void CSSAnimations::CalculateAnimationUpdate(
         const Member<const StyleTriggerAttachmentVector>
             existing_trigger_attachments = animation->GetTriggerAttachments();
         Member<const StyleTriggerAttachmentVector> trigger_attachments;
-        if (RuntimeEnabledFeatures::AnimationTriggerEnabled()) {
+        if (RuntimeEnabledFeatures::AnimationTriggerEnabled() &&
+            !animation->GetIgnoreCSSTrigger()) {
           trigger_attachments = animation_data->GetTriggerAttachments(i);
         }
         DCHECK(!trigger_attachments || !trigger_attachments->empty());
@@ -2102,7 +2180,10 @@ void CSSAnimations::CalculateAnimationUpdate(
           if (toggle_pause_state)
             update.ToggleAnimationIndexPaused(existing_animation_index);
         }
-      } else {
+      } else if (style_builder.Display() != EDisplay::kNone ||
+                 (old_style &&
+                  old_style->GetBaseComputedStyleOrThis()->Display() !=
+                      EDisplay::kNone)) {
         DCHECK(!is_animation_style_change);
         AnimationTimeline* timeline =
             ComputeTimeline(&animating_element, style_timeline, update,
@@ -2139,13 +2220,6 @@ void CSSAnimations::CalculateAnimationUpdate(
   }
 
   CalculateAnimationActiveInterpolations(update, animating_element);
-
-  CSSAnimationData* old_animations =
-      old_style ? old_style->Animations() : nullptr;
-  if (CSSAnimationData::TimelineTriggerDataChanged(old_animations,
-                                                   animation_data)) {
-    update.SetNeedsNamedTriggerUpdate();
-  }
 }
 
 AnimationEffect::EventDelegate* CSSAnimations::CreateEventDelegate(
@@ -3310,6 +3384,13 @@ const ComputedStyle& CSSAnimations::CalculateBeforeChangeStyle(
     }
   }
 
+  // With no transitions to sample, the before-change style is the base style.
+  // Avoid resolving a copy of it.
+  if (interpolations_map.empty()) {
+    state.before_change_style = base_style;
+    return *base_style;
+  }
+
   state.before_change_style =
       state.animating_element.GetDocument()
           .GetStyleResolver()
@@ -3326,6 +3407,7 @@ HeapVector<Member<Element>> CollectAncestorsToEnsure(Element& element,
   Element* ancestor = &element;
   do {
     ancestor = LayoutTreeBuilderTraversal::ParentElement(*ancestor);
+    CHECK(ancestor);
     ancestors.push_back(ancestor);
   } while (ancestor != root);
   return ancestors;
@@ -3457,7 +3539,11 @@ const ComputedStyle& CSSAnimations::CalculateAfterChangeStyle(
   return state.base_style;
 }
 
-void CSSAnimations::Cancel() {
+void CSSAnimations::Cancel(const Document& document) {
+  const StyleEngine& style_engine = document.GetStyleEngine();
+  CHECK(!style_engine.InApplyAnimatedStyle());
+  CHECK(!style_engine.InApplyAnimationUpdate());
+
   for (const auto& running_animation : running_animations_) {
     running_animation->animation->cancel();
     running_animation->animation->Update(kTimingUpdateOnDemand);

@@ -2,8 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {ComposeboxElement} from 'chrome://new-tab-page/lazy_load.js';
-import {AimButtonMode, NtpComposeboxElement, SubmitButtonIconType} from 'chrome://new-tab-page/lazy_load.js';
+import type {NtpComposeboxElement} from 'chrome://new-tab-page/lazy_load.js';
+import {AimButtonMode, SubmitButtonIconType} from 'chrome://new-tab-page/lazy_load.js';
 import {$$, InputSource, QueryActionOverride, SearchboxTutorial} from 'chrome://new-tab-page/new_tab_page.js';
 import {GlifAnimationState} from 'chrome://resources/cr_components/composebox/common.js';
 import type {ComposeboxAimButtonElement} from 'chrome://resources/cr_components/composebox/composebox_aim_button.js';
@@ -14,13 +14,12 @@ import type {ComposeboxFileCarouselElement} from 'chrome://resources/cr_componen
 import {WindowProxy as CrWindowProxy} from 'chrome://resources/cr_components/composebox/window_proxy.js';
 import type {SearchAnimatedGlowElement} from 'chrome://resources/cr_components/search/animated_glow.js';
 import {GlowMode} from 'chrome://resources/cr_components/search/constants.js';
-import {createAutocompleteResultForTesting, createSearchMatchForTesting} from 'chrome://resources/cr_components/searchbox/searchbox_browser_proxy.js';
 import type {CrIconElement} from 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {SuggestInventory} from 'chrome://resources/mojo/components/omnibox/browser/fusebox_action.mojom-webui.js';
 import type {SelectedFileInfo} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertNear, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {MockInputState} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
+import {createAutocompleteResult, createSearchMatch, MockInputState} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
 import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
@@ -66,6 +65,45 @@ suite('NewTabPageComposeboxTest', () => {
         assertFalse(testProxy.element.hasAttribute('will-fulfill-in-aim'));
         assertEquals(GlowMode.NONE, animatedGlow.glowMode);
         assertTrue(composeboxInput.disableCaretColorAnimation);
+      });
+
+  test(
+      'updates input placeholder to Ask Google when willFulfillInAim is false',
+      async () => {
+        loadTimeData.overrideValues({dynamicAimFulfillmentEnabled: true});
+        try {
+          testProxy.searchboxHandler.setPromiseResolveFor('getInputState', {
+            state: new MockInputState({
+              toolConfigs: [],
+              toolsSectionConfig: {header: ''},
+              modelSectionConfig: {header: ''},
+              hintText: 'Ask anything',
+              willFulfillInAim: false,
+            }),
+          });
+          createComposeboxElement(testProxy);
+          await microtasksFinished();
+
+          const srpHint =
+              loadTimeData.getString('searchboxSrpComposePlaceholder');
+          assertTrue(srpHint.length > 0);
+          assertNotEquals(srpHint, 'Ask anything');
+
+          const input =
+              testProxy.element.getInputElement()
+                  .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+          assertEquals(srpHint, input.placeholder);
+
+          testProxy.element.willFulfillInAim = true;
+          await microtasksFinished();
+          assertEquals('Ask anything', input.placeholder);
+
+          testProxy.element.willFulfillInAim = false;
+          await microtasksFinished();
+          assertEquals(srpHint, input.placeholder);
+        } finally {
+          loadTimeData.overrideValues({dynamicAimFulfillmentEnabled: false});
+        }
       });
 
   test('ntp composebox uses configured forward submit icon', async () => {
@@ -199,6 +237,7 @@ suite('NewTabPageComposeboxTest', () => {
           showInPreviousTabChip: false,
           lastActive: {internalValue: 0n},
           isLoading: false,
+          recentTab: false,
         }]);
         await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
         await microtasksFinished();
@@ -242,6 +281,7 @@ suite('NewTabPageComposeboxTest', () => {
           showInPreviousTabChip: false,
           lastActive: {internalValue: 0n},
           isLoading: false,
+          recentTab: false,
         };
         testProxy.searchboxCallbackRouterRemote.setAimThreadRestoredTabs(
             [restoredTab]);
@@ -286,9 +326,9 @@ suite('NewTabPageComposeboxTest', () => {
         createComposeboxElement(testProxy);
         await microtasksFinished();
 
-        const matches = [createSearchMatchForTesting()];
+        const matches = [createSearchMatch()];
         testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-            createAutocompleteResultForTesting({
+            createAutocompleteResult({
               queryId: testProxy.element.activeQueryId,
               matches,
               showAimActivityLink: true,
@@ -300,9 +340,20 @@ suite('NewTabPageComposeboxTest', () => {
         const suggestionActivity =
             testProxy.element.shadowRoot.querySelector('#suggestionActivity');
         assertTrue(!!suggestionActivity);
+        assertEquals(
+            suggestionActivity,
+            testProxy.element.$.composebox.lastElementChild);
         const localizedLink =
             suggestionActivity.querySelector('localized-link');
         assertTrue(!!localizedLink);
+        const enterEvent = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        });
+        localizedLink.dispatchEvent(enterEvent);
+        assertFalse(enterEvent.defaultPrevented);
 
         const testUrl = 'about:blank?activity';
         const anchor = document.createElement('a');
@@ -332,9 +383,9 @@ suite('NewTabPageComposeboxTest', () => {
         createComposeboxElement(testProxy);
         await microtasksFinished();
 
-        const matches = [createSearchMatchForTesting()];
+        const matches = [createSearchMatch()];
         testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-            createAutocompleteResultForTesting({
+            createAutocompleteResult({
               queryId: testProxy.element.activeQueryId,
               matches,
               showAimActivityLink: false,
@@ -418,10 +469,9 @@ suite('NewTabPageComposeboxTest', () => {
                       .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
     input.value = 'test';
     input.dispatchEvent(new Event('input'));
-    const matches =
-        [createSearchMatchForTesting({allowedToBeDefaultMatch: true})];
+    const matches = [createSearchMatch({allowedToBeDefaultMatch: true})];
     testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
+        createAutocompleteResult({
           queryId: testProxy.element.activeQueryId,
           input: 'test',
           matches,
@@ -451,10 +501,9 @@ suite('NewTabPageComposeboxTest', () => {
                       .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
     input.value = 'test';
     input.dispatchEvent(new Event('input'));
-    const matches =
-        [createSearchMatchForTesting({allowedToBeDefaultMatch: true})];
+    const matches = [createSearchMatch({allowedToBeDefaultMatch: true})];
     testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
+        createAutocompleteResult({
           queryId: testProxy.element.activeQueryId,
           input: 'test',
           matches: matches,
@@ -1117,7 +1166,7 @@ suite('NewTabPageComposeboxTest', () => {
   });
 
   test('handleFuseboxAction applies and resets action state', async () => {
-    const composebox = new NtpComposeboxElement();
+    const composebox = document.createElement('ntp-composebox');
     assertTrue(composebox.shouldHandleSuggestionFuseboxActions());
     const inputStateRequested =
         testProxy.searchboxHandler.whenCalled('getInputState');
@@ -1175,7 +1224,7 @@ suite('NewTabPageComposeboxTest', () => {
   test(
       'handleFuseboxAction triggers imageInput click for kInputSourceGallery',
       async () => {
-        const composebox = new NtpComposeboxElement();
+        const composebox = document.createElement('ntp-composebox');
         document.body.appendChild(composebox);
         await microtasksFinished();
 
@@ -1203,7 +1252,7 @@ suite('NewTabPageComposeboxTest', () => {
   test(
       'handleFuseboxAction triggers fileInput click for kInputSourceFilePicker',
       async () => {
-        const composebox = new NtpComposeboxElement();
+        const composebox = document.createElement('ntp-composebox');
         document.body.appendChild(composebox);
         await microtasksFinished();
 
@@ -1231,7 +1280,7 @@ suite('NewTabPageComposeboxTest', () => {
   test(
       'getFileInputsElement returns element or null when disabled',
       async () => {
-        const composebox = new NtpComposeboxElement();
+        const composebox = document.createElement('ntp-composebox');
         composebox.contextMenuEnabled = true;
         document.body.appendChild(composebox);
         await microtasksFinished();
@@ -1245,7 +1294,7 @@ suite('NewTabPageComposeboxTest', () => {
   test(
       'handleFuseboxAction opens tab picker for kInputSourceTabPicker',
       async () => {
-        const composebox = new NtpComposeboxElement();
+        const composebox = document.createElement('ntp-composebox');
         composebox.contextMenuEnabled = true;
         document.body.appendChild(composebox);
         await microtasksFinished();
@@ -1265,7 +1314,7 @@ suite('NewTabPageComposeboxTest', () => {
   test(
       'handleFuseboxAction triggers voice search for kInputSourceVoice',
       async () => {
-        const composebox = new NtpComposeboxElement();
+        const composebox = document.createElement('ntp-composebox');
         document.body.appendChild(composebox);
         await microtasksFinished();
 
@@ -1289,7 +1338,7 @@ suite('NewTabPageComposeboxTest', () => {
   test(
       'hint action sets the placeholder and survives input state updates',
       async () => {
-        const composebox = new NtpComposeboxElement();
+        const composebox = document.createElement('ntp-composebox');
         document.body.appendChild(composebox);
         await microtasksFinished();
         await composebox.updateComplete;
@@ -1331,7 +1380,7 @@ suite('NewTabPageComposeboxTest', () => {
                   searchboxTutorial}, energyEnabled=${
                   energyEffectAnimationEnabled}`,
               async () => {
-                const composebox = new NtpComposeboxElement();
+                const composebox = document.createElement('ntp-composebox');
                 composebox.energyEffectAnimationEnabled =
                     energyEffectAnimationEnabled;
                 document.body.appendChild(composebox);
@@ -1374,7 +1423,7 @@ suite('NewTabPageComposeboxTest', () => {
     });
 
     async function createComposebox(): Promise<NtpComposeboxElement> {
-      const composebox = new NtpComposeboxElement();
+      const composebox = document.createElement('ntp-composebox');
       document.body.appendChild(composebox);
       await testProxy.searchboxHandler.whenCalled('getInputState');
       await microtasksFinished();
@@ -1384,12 +1433,12 @@ suite('NewTabPageComposeboxTest', () => {
 
     async function sendTwoMatches(queryId: number, sequenceId: number = 0) {
       testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-          createAutocompleteResultForTesting({
+          createAutocompleteResult({
             queryId,
             sequenceId,
             matches: [
-              createSearchMatchForTesting(),
-              createSearchMatchForTesting(),
+              createSearchMatch(),
+              createSearchMatch(),
             ],
           }));
       await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
@@ -1468,7 +1517,7 @@ suite('NewTabPageComposeboxTest', () => {
     // overridden before createComposeboxElement().
     async function createWithAimButton(
         enabled: boolean, withX: boolean,
-        properties: Partial<ComposeboxElement> = {}) {
+        properties: Partial<NtpComposeboxElement> = {}) {
       loadTimeData.overrideValues({
         'composeboxPersistentAimButton': enabled,
         'composeboxPersistentAimButtonWithX': withX,
@@ -1502,10 +1551,10 @@ suite('NewTabPageComposeboxTest', () => {
 
     async function showMatch(allowedToBeDefaultMatch: boolean) {
       testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-          createAutocompleteResultForTesting({
+          createAutocompleteResult({
             queryId: testProxy.element.activeQueryId,
             input: 'test',
-            matches: [createSearchMatchForTesting(
+            matches: [createSearchMatch(
                 {fillIntoEdit: 'test', allowedToBeDefaultMatch})],
           }));
       await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
@@ -1519,12 +1568,12 @@ suite('NewTabPageComposeboxTest', () => {
     async function showSuggestions() {
       testProxy.element.queryAutocomplete(/*clearMatches=*/ false);
       testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-          createAutocompleteResultForTesting({
+          createAutocompleteResult({
             queryId: testProxy.element.activeQueryId,
             input: testProxy.element.lastQueriedInput,
             matches: [
-              createSearchMatchForTesting(),
-              createSearchMatchForTesting(),
+              createSearchMatch(),
+              createSearchMatch(),
             ],
           }));
       await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
@@ -1700,9 +1749,9 @@ suite('NewTabPageComposeboxTest', () => {
           await typeInput('test');
           testProxy.element.queryAutocomplete(/*clearMatches=*/ false);
           testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-              createAutocompleteResultForTesting({
+              createAutocompleteResult({
                 queryId: testProxy.element.activeQueryId,
-                matches: [createSearchMatchForTesting(
+                matches: [createSearchMatch(
                     {allowedToBeDefaultMatch: true, fillIntoEdit: 'test'})],
               }));
           await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();

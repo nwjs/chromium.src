@@ -5,7 +5,10 @@
 #ifndef COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_ON_DEVICE_CAPABILITY_H_
 #define COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_ON_DEVICE_CAPABILITY_H_
 
+#include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
@@ -13,6 +16,7 @@
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "components/optimization_guide/core/model_execution/multimodal_message.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_names.h"
 #include "components/optimization_guide/proto/model_execution.pb.h"
 #include "components/optimization_guide/proto/model_quality_metadata.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom.h"
@@ -113,6 +117,23 @@ using OptimizationGuideModelExecutionResultStreamingCallback =
 // The callback for receiving the token size of the given input.
 using OptimizationGuideModelSizeInTokenCallback =
     base::OnceCallback<void(std::optional<uint32_t>)>;
+
+// The token sizes of a request's input, counted separately for the input
+// context and the execution input.
+struct InputSizeInTokens {
+  // Tokens in the input context, as formatted by `SetInput()`/`AddContext()`
+  // (rendered from `input_context_substitutions`).
+  uint32_t input_context = 0;
+  // Tokens in the execution input, as formatted by `ExecuteModel()` (rendered
+  // from `execute_substitutions`).
+  uint32_t execution = 0;
+
+  uint32_t total() const { return input_context + execution; }
+};
+
+// The callback for receiving the token sizes of a request's input.
+using OptimizationGuideModelInputSizeInTokensCallback =
+    base::OnceCallback<void(std::optional<InputSizeInTokens>)>;
 
 // The callback for adding a download progress observer to
 // OnDeviceModelDownloadProgressManager.
@@ -261,7 +282,8 @@ class OnDeviceSession {
   // for use in later prompt templates based on the request. Calling this will
   // cancel any ongoing executions and invoke their 'callback' methods with
   // the 'kCancelled' error. `callback` will be called with either the number
-  // of tokens processed from `request` or an error.
+  // of tokens processed from `request` or an error, and may safely destroy
+  // `this` session.
   using SetInputCallback =
       base::OnceCallback<void(base::expected<size_t, OnDeviceError>)>;
   virtual void SetInput(MultimodalMessage request,
@@ -311,12 +333,13 @@ class OnDeviceSession {
       MultimodalMessageReadView request_metadata,
       OptimizationGuideModelSizeInTokenCallback callback) = 0;
 
-  // Gets the size in tokens used by request_metadata as it would be formatted
-  // by a call to `AddContext()`. The result will be passed back through the
-  // callback.
-  virtual void GetContextSizeInTokens(
+  // Gets the sizes in tokens used by request_metadata as it would be formatted
+  // as input context (by `SetInput()`/`AddContext()`) and as execution input
+  // (by `ExecuteModel()`), counted concurrently. The result, or nullopt on
+  // failure, will be passed back through the callback.
+  virtual void GetInputSizeInTokens(
       MultimodalMessageReadView request_metadata,
-      OptimizationGuideModelSizeInTokenCallback callback) = 0;
+      OptimizationGuideModelInputSizeInTokensCallback callback) = 0;
 
   // Return the sampling params for the current session.
   virtual const SamplingParams GetSamplingParams() const = 0;
@@ -341,6 +364,19 @@ class OnDeviceSession {
 // Interface for managing and controlling installed on-device models.
 class OnDeviceModelControl {
  public:
+  // A base model whose weights component is installed on disk.
+  struct InstalledModel {
+    bool operator==(const InstalledModel& other) const = default;
+
+    // Identifier of the installed base model.
+    OnDeviceBaseModel base_model = OnDeviceBaseModel::kUnknown;
+    // Disk size of the installed base model directory in bytes (computed via
+    // base::ComputeDirectorySize()).
+    uint64_t size_bytes = 0;
+  };
+  using InstalledModelsCallback =
+      base::OnceCallback<void(std::vector<InstalledModel>)>;
+
   virtual ~OnDeviceModelControl() = default;
 
   // Uninstalls all downloaded on-device models and clears their usage history.
@@ -349,6 +385,11 @@ class OnDeviceModelControl {
   // Uninstalls a specific base model capability identified by `model_asset_id`
   // along with any dependent adaptations and unshared safety models.
   virtual void UninstallCapability(const std::string& model_asset_id) = 0;
+
+  // Waits for broker initialization (raising manifest load priority), then
+  // replies on the calling sequence with installed base models and their sizes
+  // already computed.
+  virtual void GetInstalledModels(InstalledModelsCallback callback) = 0;
 };
 
 // Provides capability information about the on-device models to be served by

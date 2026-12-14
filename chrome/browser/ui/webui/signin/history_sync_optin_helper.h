@@ -41,8 +41,7 @@ BASE_DECLARE_FEATURE(kEnableAwaitSyncServiceStartupOnHistorySync);
 // Helper class to track the state of the SyncService.
 // Executes a callback when the SyncService's state is no longer pending. The
 // right implementation of the class is chosen based on the state of the
-// `syncer::kEnableAwaitSyncServiceStartup` and
-// `syncer::kReplaceSyncPromosWithSignInPromos` feature flags.
+// `syncer::kEnableAwaitSyncServiceStartup` feature flag.
 // TODO(crbug.com/483991595): When the history sync helper becomes the only
 // consumer of this class make it private and simplify the histogram
 // recording logic.
@@ -240,6 +239,11 @@ class HistorySyncOptinHelper {
   // Virtual methods for context-specific logic.
   virtual void DetermineManagementStatusAndShowManagementScreens() = 0;
   virtual base::TimeDelta GetSyncStartupDelay() = 0;
+  // Shows the sign-in celebration if the context has one for this flow. In all
+  // cases, the flow then continues with
+  // `AwaitSyncStartupAndShowHistorySyncScreen()`.
+  virtual void MaybeShowSignInCelebration(
+      signin::Tribool maybe_managed_account) = 0;
 
   void ShowHistorySyncOptinScreen();
 
@@ -251,8 +255,6 @@ class HistorySyncOptinHelper {
       HistorySyncSkipReason skip_reason);
 
   void AwaitSyncStartupAndShowHistorySyncScreen();
-
-  void MaybeShowSignInCelebration(signin::Tribool maybe_managed_account);
 
   // Accessors.
   Profile* profile() { return profile_.get(); }
@@ -303,6 +305,8 @@ class HistorySyncOptinHelperInBrowser : public HistorySyncOptinHelper {
   // HistorySyncOptinHelper implementation:
   void DetermineManagementStatusAndShowManagementScreens() override;
   base::TimeDelta GetSyncStartupDelay() override;
+  void MaybeShowSignInCelebration(
+      signin::Tribool maybe_managed_account) override;
 
   void OnManagementAccepted(Profile* chosen_profile,
                             bool management_required_by_policy);
@@ -332,6 +336,8 @@ class HistorySyncOptinHelperInProfilePicker : public HistorySyncOptinHelper {
   // HistorySyncOptinHelper implementation:
   void DetermineManagementStatusAndShowManagementScreens() override;
   base::TimeDelta GetSyncStartupDelay() override;
+  void MaybeShowSignInCelebration(
+      signin::Tribool maybe_managed_account) override;
 
   void MaybeShowAccountManagementScreen(bool is_managed_account);
   void ShowAccountManagementScreen();

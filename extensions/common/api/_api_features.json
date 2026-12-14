@@ -218,8 +218,7 @@
     "internal": true,
     "channel": "stable",
     "extension_types": ["platform_app", "extension"],
-    "contexts": "all",
-    "matches": ["<all_urls>"]
+    "contexts": ["privileged_extension"]
   },
   "feedbackPrivate": [
     {
@@ -421,13 +420,13 @@
       "chrome://newtab-footer/*",
       "chrome://omnibox-popup.top-chrome/*",
       "chrome://oobe/*",
+      "chrome://organizer-panel.top-chrome/*",
       "chrome://os-settings/*",
       "chrome://password-manager/*",
       "chrome://personalization/*",
       "chrome://profile-picker/*",
       "chrome://read-later.top-chrome/*",
       "chrome://settings/*",
-      "chrome://sync-confirmation/*",
       "chrome://tab-search.top-chrome/*",
       "chrome://tab-strip.top-chrome/*",
       "chrome://vc-background/*",
@@ -708,6 +707,16 @@
   "runtime.getContexts": {
     "min_manifest_version": 3,
     "contexts": ["privileged_extension"]
+  },
+  "runtime.getDocumentId": {
+    "contexts": [
+      "privileged_extension",
+      "offscreen_extension",
+      "unprivileged_extension",
+      "content_script"
+    ],
+    "disallow_for_service_workers": true,
+    "feature_flag": "ApiRuntimeGetDocumentId"
   },
   "runtime.getURL": {
     "contexts": [

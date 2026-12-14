@@ -19,18 +19,22 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/infobars/confirm_infobar_creation_allowlist.h"
 #include "chrome/browser/infobars/confirm_infobar_creator.h"
 #include "chrome/browser/infobars/infobar_spec.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "chrome/common/pref_names.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/confirm_infobar_delegate.h"
 #include "components/infobars/core/infobar.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/view.h"
 #include "url/gurl.h"
@@ -281,7 +285,7 @@ class RegistryInfoBarDelegate final : public ConfirmInfoBarDelegate,
     RunAction(spec_.dismiss_callback(), InfoBarResult::kDismissed);
   }
 
-  bool LinkClicked(WindowOpenDisposition disposition) override {
+  bool LinkClicked(ui::mojom::WindowOpenDisposition disposition) override {
     base::AutoReset<bool> in_interaction(&in_interaction_, true);
     MarkLinkClicked();
     base::UmaHistogramSparse("InfoBar.Centralized.LinkClicked",
@@ -292,7 +296,7 @@ class RegistryInfoBarDelegate final : public ConfirmInfoBarDelegate,
 
   bool InlineSubstitutionLinkClicked(
       size_t index,
-      WindowOpenDisposition disposition) override {
+      ui::mojom::WindowOpenDisposition disposition) override {
     base::AutoReset<bool> in_interaction(&in_interaction_, true);
     MarkLinkClicked();
     base::UmaHistogramSparse("InfoBar.Centralized.LinkClicked",
@@ -433,18 +437,21 @@ class RegistryInfoBarDelegate final : public ConfirmInfoBarDelegate,
 namespace {
 
 std::unique_ptr<infobars::InfoBar> CreateInfoBarForSpec(
-    const InfoBarSpec& spec,
+    ConfirmInfoBarCreationAllowlist::PassKey pass_key,
+    InfoBarSpec spec,
     content::WebContents* contents,
     InfoBarShowParams params,
     BrowserInfoBarManager& manager) {
-  const InfoBarSpec::CustomViewCallback& custom_view_callback =
+  const InfoBarSpec::CustomViewCallback custom_view_callback =
       params.custom_view_callback ? params.custom_view_callback
                                   : spec.custom_view_callback();
   std::unique_ptr<views::View> custom_view =
       custom_view_callback ? custom_view_callback.Run(contents) : nullptr;
-  return CreateConfirmInfoBar(std::make_unique<RegistryInfoBarDelegate>(
-                                  spec, contents, std::move(params), manager),
-                              std::move(custom_view));
+  return CreateConfirmInfoBar(
+      pass_key,
+      std::make_unique<RegistryInfoBarDelegate>(std::move(spec), contents,
+                                                std::move(params), manager),
+      std::move(custom_view));
 }
 
 // Removes `infobar` without reporting a result.
@@ -459,15 +466,19 @@ void RemoveInfoBarWithoutResult(infobars::InfoBarManager* manager,
   manager->RemoveInfoBar(infobar);
 }
 
-// Returns the browser whose tab shows `infobar`, if any.
+// Returns the browser whose `WebContents` shows `infobar`, if any.
 BrowserWindowInterface* BrowserForInfoBar(infobars::InfoBar* infobar) {
   content::WebContents* web_contents =
       static_cast<RegistryInfoBarDelegate*>(infobar->delegate())
           ->web_contents();
-  tabs::TabInterface* tab =
-      web_contents ? tabs::TabInterface::MaybeGetFromContents(web_contents)
-                   : nullptr;
-  return tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!web_contents) {
+    return nullptr;
+  }
+  if (tabs::TabInterface* tab =
+          tabs::TabInterface::MaybeGetFromContents(web_contents)) {
+    return tab->GetBrowserWindowInterface();
+  }
+  return webui::GetBrowserWindowInterface(web_contents);
 }
 
 }  // namespace
@@ -475,7 +486,8 @@ BrowserWindowInterface* BrowserForInfoBar(infobars::InfoBar* infobar) {
 DEFINE_USER_DATA(BrowserInfoBarManager);
 
 BrowserInfoBarManager::BrowserInfoBarManager(BrowserProcess* browser_process)
-    : scoped_unowned_user_data_(browser_process->GetUnownedUserDataHost(),
+    : local_state_(browser_process->local_state()),
+      scoped_unowned_user_data_(browser_process->GetUnownedUserDataHost(),
                                 *this) {
   browser_collection_observation_.Observe(
       GlobalBrowserCollection::GetInstance());
@@ -491,7 +503,8 @@ BrowserInfoBarManager::~BrowserInfoBarManager() = default;
 // static
 BrowserInfoBarManager* BrowserInfoBarManager::From(
     BrowserProcess* browser_process) {
-  return Get(browser_process->GetUnownedUserDataHost());
+  return browser_process ? Get(browser_process->GetUnownedUserDataHost())
+                         : nullptr;
 }
 
 void BrowserInfoBarManager::Register(InfoBarSpec spec) {
@@ -514,24 +527,56 @@ infobars::InfoBar* BrowserInfoBarManager::Show(
     tabs::TabInterface* tab,
     infobars::InfoBarDelegate::InfoBarIdentifier identifier,
     InfoBarShowParams params) {
+  if (!registered_specs_.contains(identifier)) {
+    return nullptr;
+  }
+  CHECK(tab);
+  return ShowInternal(tab->GetContents(), identifier, std::move(params));
+}
+
+infobars::InfoBar* BrowserInfoBarManager::Show(
+    content::WebContents* web_contents,
+    infobars::InfoBarDelegate::InfoBarIdentifier identifier) {
+  return Show(web_contents, identifier, InfoBarShowParams());
+}
+
+infobars::InfoBar* BrowserInfoBarManager::Show(
+    content::WebContents* web_contents,
+    infobars::InfoBarDelegate::InfoBarIdentifier identifier,
+    InfoBarShowParams params) {
+  if (!registered_specs_.contains(identifier)) {
+    return nullptr;
+  }
+  CHECK(web_contents);
+  return ShowInternal(web_contents, identifier, std::move(params));
+}
+
+infobars::InfoBar* BrowserInfoBarManager::ShowInternal(
+    content::WebContents* web_contents,
+    infobars::InfoBarDelegate::InfoBarIdentifier identifier,
+    InfoBarShowParams params) {
   auto it = registered_specs_.find(identifier);
   if (it == registered_specs_.end()) {
     return nullptr;
   }
-  CHECK(tab);
   CHECK(params.scope.value_or(it->second.scope()) == InfoBarScope::kTab);
-
-  auto* contents = tab->GetContents();
-  if (!contents) {
+  if (IsBlockedByPolicy(it->second)) {
+    base::UmaHistogramSparse("InfoBar.Centralized.SuppressedByPolicy",
+                             identifier);
     return nullptr;
   }
 
-  auto* manager = ContentInfoBarManager::FromWebContents(contents);
+  if (!web_contents) {
+    return nullptr;
+  }
+
+  auto* manager = ContentInfoBarManager::FromWebContents(web_contents);
   if (!manager) {
     return nullptr;
   }
   if (auto* added_infobar = manager->AddInfoBar(CreateInfoBarForSpec(
-          it->second, contents, std::move(params), *this))) {
+          ConfirmInfoBarCreationAllowlist::GetPassKey(), it->second,
+          web_contents, std::move(params), *this))) {
     static_cast<RegistryInfoBarDelegate*>(added_infobar->delegate())
         ->set_shown();
     TrackTabInstance(added_infobar);
@@ -551,6 +596,11 @@ infobars::InfoBar* BrowserInfoBarManager::Replace(
   }
   CHECK(old_infobar);
   CHECK(params.scope.value_or(it->second.scope()) == InfoBarScope::kTab);
+  if (IsBlockedByPolicy(it->second)) {
+    base::UmaHistogramSparse("InfoBar.Centralized.SuppressedByPolicy",
+                             identifier);
+    return nullptr;
+  }
 
   infobars::InfoBarManager* manager = old_infobar->owner();
   if (!manager) {
@@ -567,8 +617,9 @@ infobars::InfoBar* BrowserInfoBarManager::Replace(
   static_cast<RegistryInfoBarDelegate*>(old_infobar->delegate())
       ->suppress_result();
   if (auto* replaced_infobar = manager->ReplaceInfoBar(
-          old_infobar, CreateInfoBarForSpec(it->second, contents,
-                                            std::move(params), *this))) {
+          old_infobar, CreateInfoBarForSpec(
+                           ConfirmInfoBarCreationAllowlist::GetPassKey(),
+                           it->second, contents, std::move(params), *this))) {
     static_cast<RegistryInfoBarDelegate*>(replaced_infobar->delegate())
         ->set_shown();
     TrackTabInstance(replaced_infobar);
@@ -591,6 +642,11 @@ bool BrowserInfoBarManager::ShowGlobally(
     return false;
   }
   CHECK(it->second.scope() == InfoBarScope::kGlobal);
+  if (IsBlockedByPolicy(it->second)) {
+    base::UmaHistogramSparse("InfoBar.Centralized.SuppressedByPolicy",
+                             identifier);
+    return false;
+  }
 
   if (active_global_infobars_.contains(identifier)) {
     return false;
@@ -598,6 +654,7 @@ bool BrowserInfoBarManager::ShowGlobally(
 
   GlobalInfoBarContext& context = active_global_infobars_[identifier] =
       GlobalInfoBarContext{.spec = it->second, .params = std::move(params)};
+  active_global_order_.push_back(identifier);
 
   bool added_any_infobars = false;
   GlobalBrowserCollection::GetInstance()->ForEach(
@@ -614,8 +671,9 @@ bool BrowserInfoBarManager::ShowGlobally(
           auto* manager =
               ContentInfoBarManager::FromWebContents(active_contents);
           if (manager) {
-            auto infobar = CreateInfoBarForSpec(context.spec, active_contents,
-                                                context.params, *this);
+            auto infobar = CreateInfoBarForSpec(
+                ConfirmInfoBarCreationAllowlist::GetPassKey(), context.spec,
+                active_contents, context.params, *this);
             auto* added_infobar = manager->AddInfoBar(std::move(infobar));
             if (added_infobar) {
               active_global_infobars_[identifier].active_instances[manager] =
@@ -636,6 +694,7 @@ bool BrowserInfoBarManager::ShowGlobally(
     // A false return must mean nothing is showing and nothing will appear
     // later, so drop the armed context.
     active_global_infobars_.erase(identifier);
+    std::erase(active_global_order_, identifier);
   }
   return added_any_infobars;
 }
@@ -720,7 +779,13 @@ void BrowserInfoBarManager::Hide(
       RemoveInfoBarWithoutResult(manager, infobar);
     }
     active_global_infobars_.erase(active_it);
+    std::erase(active_global_order_, identifier);
   }
+}
+
+void BrowserInfoBarManager::PrepareForActiveTabChange(
+    BrowserWindowInterface* browser) {
+  PopulateGlobalInfoBarsForActiveTab(browser);
 }
 
 void BrowserInfoBarManager::OnBrowserCreated(BrowserWindowInterface* browser) {
@@ -817,6 +882,89 @@ void BrowserInfoBarManager::OnManagerWillBeDestroyed(
   }
 }
 
+void BrowserInfoBarManager::PopulateGlobalInfoBarsForActiveTab(
+    BrowserWindowInterface* browser) {
+  if (active_global_order_.empty()) {
+    return;
+  }
+
+  tabs::TabInterface* active_tab = browser->GetActiveTabInterface();
+  content::WebContents* active_contents =
+      active_tab ? active_tab->GetContents() : nullptr;
+  infobars::InfoBarManager* new_manager =
+      active_contents ? ContentInfoBarManager::FromWebContents(active_contents)
+                      : nullptr;
+  if (!new_manager) {
+    return;
+  }
+
+  // Snapshot order. Callbacks below may mutate `active_global_infobars_`.
+  const auto order = active_global_order_;
+  for (const auto identifier : order) {
+    auto ctx_it = active_global_infobars_.find(identifier);
+    if (ctx_it == active_global_infobars_.end()) {
+      continue;
+    }
+
+    if (const auto browser_filter = ctx_it->second.spec.browser_filter();
+        browser_filter && !browser_filter.Run(browser)) {
+      ctx_it = active_global_infobars_.find(identifier);
+      if (ctx_it != active_global_infobars_.end()) {
+        auto inst_it = ctx_it->second.active_instances.find(new_manager);
+        if (inst_it != ctx_it->second.active_instances.end()) {
+          infobars::InfoBar* infobar = inst_it->second;
+          ctx_it->second.active_instances.erase(inst_it);
+          RemoveInfoBarWithoutResult(new_manager, infobar);
+        }
+      }
+      continue;
+    }
+    ctx_it = active_global_infobars_.find(identifier);
+    if (ctx_it == active_global_infobars_.end()) {
+      continue;
+    }
+
+    if (ctx_it->second.active_instances.contains(new_manager)) {
+      continue;
+    }
+
+    // An interaction callback switched away and back; keep its instance.
+    auto existing = std::ranges::find_if(
+        new_manager->infobars(), [identifier](infobars::InfoBar* ib) {
+          return ib->delegate()->GetIdentifier() == identifier &&
+                 static_cast<RegistryInfoBarDelegate*>(ib->delegate())
+                     ->in_interaction();
+        });
+    if (existing != new_manager->infobars().end()) {
+      static_cast<RegistryInfoBarDelegate*>((*existing)->delegate())
+          ->set_close_after_interaction(false);
+      ctx_it->second.active_instances[new_manager] = *existing;
+      continue;
+    }
+
+    auto infobar = CreateInfoBarForSpec(
+        ConfirmInfoBarCreationAllowlist::GetPassKey(), ctx_it->second.spec,
+        active_contents, ctx_it->second.params, *this);
+    if (!active_global_infobars_.contains(identifier)) {
+      continue;
+    }
+
+    auto* added_infobar = new_manager->AddInfoBar(std::move(infobar));
+    if (added_infobar &&
+        std::ranges::contains(new_manager->infobars(), added_infobar)) {
+      ctx_it = active_global_infobars_.find(identifier);
+      if (ctx_it == active_global_infobars_.end()) {
+        RemoveInfoBarWithoutResult(new_manager, added_infobar);
+        continue;
+      }
+      ctx_it->second.active_instances[new_manager] = added_infobar;
+      if (!infobar_manager_observations_.IsObservingSource(new_manager)) {
+        infobar_manager_observations_.AddObservation(new_manager);
+      }
+    }
+  }
+}
+
 void BrowserInfoBarManager::OnActiveTabChanged(
     BrowserWindowInterface* browser) {
   tabs::TabInterface* active_tab = browser->GetActiveTabInterface();
@@ -844,36 +992,7 @@ void BrowserInfoBarManager::OnActiveTabChanged(
     }
   }
 
-  if (new_manager) {
-    for (auto& [identifier, context] : active_global_infobars_) {
-      if (context.spec.browser_filter() &&
-          !context.spec.browser_filter().Run(browser)) {
-        continue;
-      }
-      // An interaction callback switched away and back; keep its instance.
-      auto existing = std::ranges::find_if(
-          new_manager->infobars(), [identifier](infobars::InfoBar* ib) {
-            return ib->delegate()->GetIdentifier() == identifier &&
-                   static_cast<RegistryInfoBarDelegate*>(ib->delegate())
-                       ->in_interaction();
-          });
-      if (existing != new_manager->infobars().end()) {
-        static_cast<RegistryInfoBarDelegate*>((*existing)->delegate())
-            ->set_close_after_interaction(false);
-        context.active_instances[new_manager] = *existing;
-        continue;
-      }
-      auto infobar = CreateInfoBarForSpec(context.spec, active_contents,
-                                          context.params, *this);
-      auto* added_infobar = new_manager->AddInfoBar(std::move(infobar));
-      if (added_infobar) {
-        context.active_instances[new_manager] = added_infobar;
-        if (!infobar_manager_observations_.IsObservingSource(new_manager)) {
-          infobar_manager_observations_.AddObservation(new_manager);
-        }
-      }
-    }
-  }
+  PopulateGlobalInfoBarsForActiveTab(browser);
 
   last_active_managers_[browser] = new_manager;
 }
@@ -885,6 +1004,11 @@ void BrowserInfoBarManager::TrackTabInstance(infobars::InfoBar* infobar) {
   if (!infobar_manager_observations_.IsObservingSource(manager)) {
     infobar_manager_observations_.AddObservation(manager);
   }
+}
+
+bool BrowserInfoBarManager::IsBlockedByPolicy(const InfoBarSpec& spec) const {
+  return spec.is_promotional() && local_state_ &&
+         !local_state_->GetBoolean(prefs::kPromotionsEnabled);
 }
 
 bool BrowserInfoBarManager::IsTrackedGlobalInstance(

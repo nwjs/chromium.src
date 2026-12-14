@@ -131,7 +131,9 @@ void OmniboxController::OnResultChanged(AutocompleteController* controller,
   // OnResultChanged will be also called upon the first user interaction
   // with the omnibox to show a new result.
   if (base::FeatureList::IsEnabled(features::kPrewarm) &&
-      !base::FeatureList::IsEnabled(features::kPrewarmZeroSuggestTrigger)) {
+      !base::FeatureList::IsEnabled(features::kPrewarmZeroSuggestTrigger) &&
+      !base::FeatureList::IsEnabled(
+          features::kPrewarmPageLoadAndTabSwitchAfterPaintTrigger)) {
     client_->MaybePrewarmForDefaultSearchEngine(
         PrewarmTrigger::kUserInteraction);
   }
@@ -220,15 +222,19 @@ void OmniboxController::SetRichSuggestionBitmap(int result_index,
   }
 }
 
+bool OmniboxController::IsPopupShowingSuggestions() const {
+  const OmniboxPopupState state = popup_state_manager_->popup_state();
+  return state == OmniboxPopupState::kClassic ||
+         state == OmniboxPopupState::kAim ||
+         (state == OmniboxPopupState::kFull &&
+          !autocomplete_controller_->result().empty());
+}
+
 void OmniboxController::UpdatePopupVisibility() {
   // Read the state directly. `IsPopupOpen()` also checks the popup widgets
   // against it, and this can run inside a popup state callback, before
   // `LocationBarView` has updated those widgets.
-  const OmniboxPopupState state = popup_state_manager_->popup_state();
-  const bool visible = state == OmniboxPopupState::kClassic ||
-                       state == OmniboxPopupState::kAim ||
-                       (state == OmniboxPopupState::kFull &&
-                        !autocomplete_controller_->result().empty());
+  const bool visible = IsPopupShowingSuggestions();
   if (visible == last_reported_popup_visibility_) {
     return;
   }

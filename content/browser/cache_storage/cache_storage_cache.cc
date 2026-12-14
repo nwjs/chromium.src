@@ -567,7 +567,7 @@ blink::mojom::FetchAPIResponsePtr CreateResponse(
       std::vector<std::string>(
           metadata.response().cors_exposed_header_names().begin(),
           metadata.response().cors_exposed_header_names().end()),
-      /*side_data_blob=*/nullptr, /*side_data_for_cache_put=*/std::nullopt,
+      /*cached_metadata=*/nullptr, /*side_data_for_cache_put=*/std::nullopt,
       network::mojom::ParsedHeaders::New(),
       // Default proto value of 0 maps to HttpConnectionInfo::kUNKNOWN.
       static_cast<net::HttpConnectionInfo>(
@@ -888,7 +888,7 @@ void CacheStorageCache::WriteSideData(CacheStorageCacheHandle cache_handle,
   // GetBucketSpaceRemaining is called before entering a scheduled operation
   // since it can call Size, another scheduled operation.
   quota_manager_proxy_->GetBucketSpaceRemaining(
-      bucket_locator_, base::SequencedTaskRunner::GetCurrentDefault(),
+      bucket_locator_,
       base::BindOnce(
           &CacheStorageCache::WriteSideDataDidGetBucketSpaceRemaining,
           weak_ptr_factory_.GetWeakPtr(), std::move(cache_handle),
@@ -966,7 +966,7 @@ void CacheStorageCache::BatchOperation(
   uint64_t side_data_size = safe_side_data_size.ValueOrDie();
   if (space_required || side_data_size) {
     quota_manager_proxy_->GetBucketSpaceRemaining(
-        bucket_locator_, base::SequencedTaskRunner::GetCurrentDefault(),
+        bucket_locator_,
         base::BindOnce(&CacheStorageCache::BatchDidGetBucketSpaceRemaining,
                        weak_ptr_factory_.GetWeakPtr(), std::move(operations),
                        trace_id, std::move(callback),
@@ -2140,7 +2140,7 @@ void CacheStorageCache::PutWriteBlobToCache(
 
     // If there is no pre-existing data, then proceed to the next
     // step immediately.
-    if (temp_entry_ptr->GetDataSize(disk_cache_body_index) != 0) {
+    if (temp_entry_ptr->GetDataSize(disk_cache_body_index) == 0) {
       std::move(clear_callback).Run(net::OK);
       return;
     }
@@ -2362,7 +2362,6 @@ void CacheStorageCache::UpdateCacheSizeGotSize(
   quota_manager_proxy_->NotifyBucketModified(
       CacheStorageQuotaClient::GetClientTypeFromOwner(owner_), bucket_locator_,
       size_delta, base::Time::Now(),
-      base::SequencedTaskRunner::GetCurrentDefault(),
       base::BindOnce(&CacheStorageCache::UpdateCacheSizeNotifiedStorageModified,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)));
 }

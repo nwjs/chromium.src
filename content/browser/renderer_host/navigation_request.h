@@ -102,6 +102,10 @@
 #include "content/browser/android/navigation_handle_proxy.h"
 #endif
 
+namespace base {
+class DeferredSequencedTaskRunner;
+}  // namespace base
+
 namespace blink {
 struct NavigationDownloadPolicy;
 }  // namespace blink
@@ -129,6 +133,7 @@ class NavigatorDelegate;
 class PrefetchedSignedExchangeCache;
 class PrerenderHostRegistry;
 class RenderFrameHostCSPContext;
+class ServiceWorkerClient;
 class ServiceWorkerMainResourceHandle;
 class SubframeHistoryNavigationThrottle;
 
@@ -1046,6 +1051,11 @@ class CONTENT_EXPORT NavigationRequest
   // Must only be called after ReadyToCommitNavigation().
   blink::mojom::PolicyContainerPtr CreatePolicyContainerForBlink();
 
+  // Returns the ServiceWorkerClient committed for this navigation, or nullptr
+  // if no ServiceWorkerClient was committed (e.g. for error pages, sandboxed
+  // documents, or non-eligible schemes).
+  base::WeakPtr<ServiceWorkerClient> GetCommittedServiceWorkerClient() const;
+
   // Returns a new refptr to this navigation's PolicyContainerHost.
   //
   // Must only be called after ReadyToCommitNavigation().
@@ -1333,6 +1343,14 @@ class CONTENT_EXPORT NavigationRequest
   void SetFetchLaterLoaderFactoryContextForTesting(
       base::WeakPtr<KeepAliveURLLoaderService::FactoryContext> factory_context);
 
+  // Returns a DeferredSequencedTaskRunner backed by the UI thread's
+  // kSubresourceLoaderProxy task queue. Tasks posted to this runner are
+  // deferred until the navigation finishes (after DidFinishNavigation),
+  // ensuring that subresource requests for the new document cannot overtake
+  // DidCommitNavigation on the UI thread.
+  scoped_refptr<base::DeferredSequencedTaskRunner>
+  GetOrCreateSubresourceLoaderProxyTaskRunner();
+
   // Outcome of Content Security Policy Embedded Enforcement (CSPEE).
   // These values are persisted to logs. Entries should not be renumbered and
   // numeric values should never be reused.
@@ -1486,12 +1504,6 @@ class CONTENT_EXPORT NavigationRequest
   void set_resume_commit_closure(base::OnceClosure closure) {
     resume_commit_closure_ = std::move(closure);
   }
-
-  // Records metrics for `GetFrameHostForNavigation()` attempts that failed due
-  // to this `NavigationRequest` being in the pending commit state.
-  // `commit_attempt` should be true if `GetFrameHostForNavigation()` failed
-  // when trying to get a RenderFrameHost when committing a navigation.
-  void RecordMetricsForBlockedGetFrameHostAttempt(bool commit_attempt);
 
   // Creates a WebUI object for this navigation and saves it in `web_ui_`. Later
   // on, the WebUI created will be moved to `frame_host` (if `frame_host` is
@@ -2169,6 +2181,7 @@ class CONTENT_EXPORT NavigationRequest
   CreateNavigationEarlyHintsManagerParams(
       const network::mojom::EarlyHints& early_hints) override;
   bool ShouldClearParsedHeadersOnTestReceiveRedirect() override;
+  bool ShouldClearParsedHeadersOnTestReceiveResponse() override;
 
   // Selecting a `RenderFrameHost` to commit a navigation may occasionally fail.
   // When this happens, the navigation will bind a closure to continue the
@@ -2593,7 +2606,7 @@ class CONTENT_EXPORT NavigationRequest
   //
   // Return whether the response's COEP is compatible with its parent's COEP. It
   // also sends COEP reports if needed.
-  bool CheckResponseAdherenceToCoep(const GURL& url);
+  bool CheckResponseAdherenceToCoep();
 
   std::optional<network::mojom::BlockedByResponseReason> EnforceCOEP();
 
@@ -3645,6 +3658,13 @@ class CONTENT_EXPORT NavigationRequest
   bool did_set_keep_alive_url_loader_factory_context_for_testing_ = false;
   bool did_set_fetch_later_url_loader_factory_context_for_testing_ = false;
 
+  // Task runner passed to embedder proxies of the committing document's
+  // network-backed subresource URLLoaderFactory. Deferred until the navigation
+  // finishes so that subresource requests from the new document cannot overtake
+  // DidCommitNavigation on the UI thread.
+  scoped_refptr<base::DeferredSequencedTaskRunner>
+      subresource_loader_proxy_task_runner_;
+
   scoped_refptr<NavigationOrDocumentHandle> navigation_or_document_handle_;
 
   // Exposes getters and setters for Blink Runtime-Enabled Features to the
@@ -3709,11 +3729,6 @@ class CONTENT_EXPORT NavigationRequest
     // When this `NavigationRequest` caused its speculative RenderFrameHost to
     // enter pending commit.
     base::TimeTicks start_time;
-    // How many `GetFrameHostForNavigation()` calls failed in total.
-    int blocked_count = 0;
-    // How many `GetFrameHostForNavigation()` calls failed when trying to assign
-    // a final `RenderFrameHost` for commit.
-    int blocked_commit_count = 0;
   };
   PendingCommitMetrics pending_commit_metrics_;
 
@@ -3872,6 +3887,15 @@ class CONTENT_EXPORT NavigationRequest
   // checks to avoid using sanitized versions sent to the renderer in
   // `commit_params`.
   GURL original_url_;
+
+  // The URL to use in COEP violation reports sent to the parent.
+  //
+  // Goal: the parent must not learn anything new from these reports, such as
+  // a cross-origin redirect target restored by a history navigation, or the
+  // URL picked by a cross-origin child. This is the full requested URL only
+  // if a document same-origin with the parent requested it, and its origin
+  // otherwise.
+  GURL coep_report_url_;
 
   // Set to true if `this` started as a same-document navigation but couldn't
   // commit, and was restarted as a cross-document navigation. See

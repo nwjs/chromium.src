@@ -51,7 +51,7 @@ LogoutButtonTray::LogoutButtonTray(Shelf* shelf)
                               base::Unretained(this)),
           std::u16string(), CONTEXT_LAUNCHER_BUTTON));
   button_->SetStyle(ui::ButtonStyle::kProminent);
-  button_->SetBgColorIdOverride(cros_tokens::kColorAlert);
+  button_->SetBgColorOverride(cros_tokens::kColorAlert);
   button_->SetEnabledTextColors(cros_tokens::kColorPrimaryInverted);
   set_use_bounce_in_animation(false);
 

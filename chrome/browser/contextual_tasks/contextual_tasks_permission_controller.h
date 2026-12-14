@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_PERMISSION_CONTROLLER_H_
 
 #include <memory>
+#include <optional>
 
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -24,6 +25,20 @@ class WebContents;
 namespace contextual_tasks {
 
 class ContextualTasksLocationBar;
+
+// Types of permission chips shown in the Contextual Tasks side panel toolbar.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(ContextualTasksPermissionChipType)
+enum class ContextualTasksPermissionChipType {
+  kPermissionRequest = 0,
+  kQuietPermissionRequest = 1,
+  kInUseActivityIndicator = 2,
+  kBlockedActivityIndicator = 3,
+  kSystemBlockedActivityIndicator = 4,
+  kMaxValue = kSystemBlockedActivityIndicator,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/contextual_tasks/enums.xml:ContextualTasksPermissionChipType)
 
 // Implements the toolbar mojom interface to control
 // the dashboard and permission chip for the contextual tasks side panel.
@@ -54,6 +69,16 @@ class ContextualTasksPermissionController
   // toolbar WebUI. Passing `nullptr` clears the toolbar.
   void Update(content::WebContents* web_contents);
 
+  // Rotates chip state tokens without detaching the location bar's active
+  // `WebContents`, dropping any click IPCs still in flight when the panel
+  // closes or is hidden.
+  void InvalidateChipTokens();
+
+  // Re-evaluates content setting activity indicators once the side panel
+  // becomes visible, catching up on any indicator changes suppressed while the
+  // panel was closed.
+  void RefreshContentSettingsIcons();
+
   // permissions::PermissionRequestManager::Observer:
   void OnRequestsFinalized() override;
   void OnPromptRemoved() override;
@@ -79,6 +104,8 @@ class ContextualTasksPermissionController
       toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier,
       bool is_mouse_interaction,
       uint32_t state_token);
+  virtual void OnChipMousePressed(
+      toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier);
   virtual void OnChipPointerEntered(
       toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier);
   virtual void OnChipPointerExited(
@@ -106,7 +133,16 @@ class ContextualTasksPermissionController
   WebUIPermissionChip* GetChip(
       toolbar_ui_api::mojom::LhsChipIdentifier chip_identifier);
 
+  // Records `ContextualTasks.PermissionChip.Impression` when a permission chip
+  // transitions to visible (or changes its displayed type) in the coalesced
+  // dashboard state.
+  void RecordChipImpressions();
+
   std::unique_ptr<ContextualTasksLocationBar> location_bar_;
+  std::optional<ContextualTasksPermissionChipType>
+      last_visible_request_chip_type_;
+  std::optional<ContextualTasksPermissionChipType>
+      last_visible_indicator_chip_type_;
 #endif
 
   // Whether a `PushStateToWebUINow()` task is already queued.

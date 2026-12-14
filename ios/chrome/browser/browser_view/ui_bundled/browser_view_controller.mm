@@ -111,6 +111,7 @@
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/public/provider/chrome/browser/fullscreen/fullscreen_api.h"
 #import "ios/public/provider/chrome/browser/voice_search/voice_search_controller.h"
+#import "ios/web/common/features.h"
 #import "ios/web/public/ui/crw_web_view_proxy.h"
 #import "ios/web/public/ui/crw_web_view_scroll_view_proxy.h"
 #import "ios/web/public/web_state_observer_bridge.h"
@@ -528,12 +529,14 @@ bool IsFullscreenNextIAEnabled() {
     if (!IsRefactorToolbarsSize()) {
       StartBroadcastingToolbarsSize(_toolbarsSize, broadcaster);
     }
-    _mainContentUIUpdater = [[MainContentUIStateUpdater alloc]
-        initWithState:[[MainContentUIState alloc] init]];
-    _webMainContentUIForwarder = [[WebScrollViewMainContentUIForwarder alloc]
-        initWithUpdater:_mainContentUIUpdater
-           webStateList:self.webStateList];
-    StartBroadcastingMainContentUI(self, broadcaster);
+    if (web::features::ShouldUseBroadcasterForSmoothScrolling()) {
+      _mainContentUIUpdater = [[MainContentUIStateUpdater alloc]
+          initWithState:[[MainContentUIState alloc] init]];
+      _webMainContentUIForwarder = [[WebScrollViewMainContentUIForwarder alloc]
+          initWithUpdater:_mainContentUIUpdater
+             webStateList:self.webStateList];
+      StartBroadcastingMainContentUI(self, broadcaster);
+    }
 
     if (!IsFullscreenRefactoringEnabled()) {
       _fullscreenUIUpdater = std::make_unique<FullscreenUIUpdater>(
@@ -545,11 +548,13 @@ bool IsFullscreenNextIAEnabled() {
     if (!IsRefactorToolbarsSize()) {
       StopBroadcastingToolbarsSize(broadcaster);
     }
-    StopBroadcastingMainContentUI(broadcaster);
-    _mainContentUIUpdater = nil;
     _toolbarsSize = nil;
-    [_webMainContentUIForwarder disconnect];
-    _webMainContentUIForwarder = nil;
+    if (web::features::ShouldUseBroadcasterForSmoothScrolling()) {
+      StopBroadcastingMainContentUI(broadcaster);
+      _mainContentUIUpdater = nil;
+      [_webMainContentUIForwarder disconnect];
+      _webMainContentUIForwarder = nil;
+    }
 
     _fullscreenUIUpdater = nullptr;
   }
@@ -1004,13 +1009,11 @@ bool IsFullscreenNextIAEnabled() {
     self.view.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   }
 
-  NSArray<UITrait>* traits = TraitCollectionSetForTraits(nil);
-  __weak __typeof(self) weakSelf = self;
-  UITraitChangeHandler handler = ^(id<UITraitEnvironment> traitEnvironment,
-                                   UITraitCollection* previousCollection) {
-    [weakSelf updateUIOnTraitChange:previousCollection];
-  };
-  [self registerForTraitChanges:traits withHandler:handler];
+  [self
+      registerForTraitChanges:
+          @[ UITraitVerticalSizeClass.class, UITraitHorizontalSizeClass.class ]
+                   withAction:@selector(
+                                  sizeClassDidChange:previousTraitCollection:)];
 }
 
 - (void)viewSafeAreaInsetsDidChange {
@@ -1879,24 +1882,19 @@ bool IsFullscreenNextIAEnabled() {
   return webState->GetView();
 }
 
-// Notifies or modifies BVC owned UI elements when a UITrait has been changed.
-- (void)updateUIOnTraitChange:(UITraitCollection*)previousTraitCollection {
-  if (!IsChromeNextIaEnabled() &&
-      base::FeatureList::IsEnabled(kEnableTraitCollectionWorkAround)) {
-    [self updateTraitsIfNeeded];
-  }
-
+// Notifies or modifies BVC owned UI elements when a size class UITrait has
+// changed.
+- (void)sizeClassDidChange:(id<UITraitEnvironment>)traitEnvironment
+    previousTraitCollection:(UITraitCollection*)previousTraitCollection {
   // After `-shutdown` is called, profile is invalid and will cause a
   // crash.
   if (_isShutdown) {
     return;
   }
 
-  if (self.traitCollection.horizontalSizeClass ==
-          previousTraitCollection.horizontalSizeClass &&
-      self.traitCollection.verticalSizeClass ==
-          previousTraitCollection.verticalSizeClass) {
-    return;
+  if (!IsChromeNextIaEnabled() &&
+      base::FeatureList::IsEnabled(kEnableTraitCollectionWorkAround)) {
+    [self updateTraitsIfNeeded];
   }
 
   if (IsFullscreenRefactoringEnabled() &&
@@ -1907,11 +1905,13 @@ bool IsFullscreenNextIAEnabled() {
 
   self.fullscreenController->BrowserTraitCollectionChangedBegin();
 
+  const CGFloat secondaryToolbarHeightWithInset =
+      [self secondaryToolbarHeightWithInset];
   if (self.currentWebState) {
     UIEdgeInsets contentPadding =
         self.currentWebState->GetWebViewProxy().contentInset;
     contentPadding.bottom = AlignValueToLowerPixel(
-        self.footerFullscreenProgress * [self secondaryToolbarHeightWithInset]);
+        self.footerFullscreenProgress * secondaryToolbarHeightWithInset);
     self.currentWebState->GetWebViewProxy().contentInset = contentPadding;
   }
 
@@ -1922,7 +1922,7 @@ bool IsFullscreenNextIAEnabled() {
 
   // Change the height of the secondary toolbar to show/hide it.
   self.secondaryToolbarHeightConstraint.constant =
-      [self secondaryToolbarHeightWithInset];
+      secondaryToolbarHeightWithInset;
   [self updateFootersForFullscreenProgress:self.footerFullscreenProgress];
 
   // If the device's size class has changed from RegularXRegular to another and
@@ -2970,7 +2970,11 @@ bool IsFullscreenNextIAEnabled() {
     [firstResponder resignFirstResponder];
     // Close presented view controllers, e.g. share sheets.
     if (self.presentedViewController) {
-      [self.sceneHandler dismissModalDialogsWithCompletion:nil];
+      [self.sceneHandler
+          dismissModalDialogsWithCompletion:nil
+                             dismissOmnibox:YES
+                           dismissSnackbars:YES
+                    geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss];
     }
 
   } else {

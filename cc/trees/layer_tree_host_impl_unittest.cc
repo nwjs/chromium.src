@@ -13,6 +13,7 @@
 #include <optional>
 #include <utility>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/memory_pressure_listener.h"
@@ -33,7 +34,7 @@
 #include "cc/animation/animation_id_provider.h"
 #include "cc/animation/keyframe_model.h"
 #include "cc/base/features.h"
-#include "cc/input/browser_controls_offset_manager.h"
+#include "cc/input/browser_controls_offset_manager_interface.h"
 #include "cc/input/input_handler.h"
 #include "cc/input/main_thread_scrolling_reason.h"
 #include "cc/input/page_scale_animation.h"
@@ -54,6 +55,7 @@
 #include "cc/layers/viewport.h"
 #include "cc/metrics/compositor_frame_reporting_controller.h"
 #include "cc/metrics/frame_info.h"
+#include "cc/metrics/scroll_timing_buffer.h"
 #include "cc/resources/ui_resource_bitmap.h"
 #include "cc/resources/ui_resource_manager.h"
 #include "cc/test/animation_test_common.h"
@@ -2939,6 +2941,135 @@ TEST_P(LayerTreeHostImplTest, OverscrollBehaviorChainPropagatesScroll) {
   GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
   EXPECT_POINTF_EQ(gfx::PointF(20, 20), CurrentScrollOffset(scroll_layer));
   EXPECT_POINTF_EQ(gfx::PointF(0, 0), CurrentScrollOffset(overflow));
+}
+
+// Tests for the scroll nodes of ::-internal-overscroll-area-parent elements
+// reparented above the outer viewport.
+class OverscrollAreaParentLayerTreeHostImplTest : public LayerTreeHostImplTest {
+ protected:
+  enum class AreaPosition { kAbove, kBelow };
+
+  // Adds the scroll node of a ::-internal-overscroll-area-parent reparented
+  // above the outer viewport scroll node. It has a 100x100 scroll container and
+  // 100x200 contents, with the overscroll area in one half of the contents. The
+  // overscroll area is closed, i.e. the other half of the contents is visible
+  // and hit-testing hits the outer viewport rather than the overscroll area.
+  LayerImpl* AddClosedOverscrollAreaParent(AreaPosition area_position) {
+    LayerImpl* area_parent = AddScrollableLayer(
+        OuterViewportScrollLayer(), gfx::Size(100, 100), gfx::Size(100, 200));
+    area_parent->SetHitTestOpaqueness(HitTestOpaqueness::kTransparent);
+    const gfx::RectF top_half(0, 0, 100, 100);
+    const gfx::RectF bottom_half(0, 100, 100, 100);
+    const bool area_above = area_position == AreaPosition::kAbove;
+    const gfx::RectF& area_rect = area_above ? top_half : bottom_half;
+    const gfx::RectF& closed_rect = area_above ? bottom_half : top_half;
+
+    // As in blink::SnapCoordinator::AddOverscrollSnapAreas, the first snap
+    // area is the initial scroll position, where the overscroll area is
+    // closed.
+    SnapContainerData snap_data(
+        ScrollSnapType(false, SnapAxis::kPair, SnapStrictness::kMandatory),
+        gfx::RectF(0, 0, 100, 100), /*max=*/gfx::PointF(0, 100));
+    const ScrollSnapAlign center(SnapAlignment::kCenter,
+                                 SnapAlignment::kCenter);
+    snap_data.AddSnapAreaData(
+        SnapAreaData(center, closed_rect, SnapStop::kAlways,
+                     /*has_focus_within=*/false, ElementId(10)));
+    snap_data.AddSnapAreaData(SnapAreaData(center, area_rect, SnapStop::kNormal,
+                                           /*has_focus_within=*/false,
+                                           ElementId(20)));
+
+    ScrollNode* scroll_node = GetScrollNode(area_parent);
+    scroll_node->snap_container_data.emplace(std::move(snap_data));
+    ScrollNode* outer_viewport_scroll =
+        GetScrollNode(OuterViewportScrollLayer());
+    scroll_node->parent_id = outer_viewport_scroll->parent_id;
+    outer_viewport_scroll->parent_id = scroll_node->id;
+    SetScrollOffset(area_parent, closed_rect.origin());
+    return area_parent;
+  }
+
+  // Scrolls by |delta| with a mouse wheel at (50, 50).
+  void WheelScroll(const gfx::Vector2dF& delta) {
+    const gfx::Point position(50, 50);
+    const ui::ScrollInputType type = ui::ScrollInputType::kWheel;
+    EXPECT_EQ(ScrollThread::kScrollOnImplThread,
+              GetInputHandler()
+                  .ScrollBegin(BeginState(position, delta, type).get(), type)
+                  .thread);
+    GetInputHandler().ScrollUpdate(UpdateState(position, delta, type));
+    GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
+  }
+};
+
+INSTANTIATE_COMMIT_TO_TREE_TEST_P(OverscrollAreaParentLayerTreeHostImplTest);
+
+// A closed overscroll area parent lets the viewport scroll first, and latches
+// when the viewport cannot scroll.
+TEST_P(OverscrollAreaParentLayerTreeHostImplTest, ClosedChainsAfterViewport) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(100, 400));
+  SetScrollOffset(OuterViewportScrollLayer(), gfx::PointF(0, 30));
+  LayerImpl* area_parent = AddClosedOverscrollAreaParent(AreaPosition::kAbove);
+  DrawFrame();
+
+  // The viewport can scroll up, so it scrolls first.
+  WheelScroll(gfx::Vector2dF(0, -50));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 0),
+                   CurrentScrollOffset(OuterViewportScrollLayer()));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 100), CurrentScrollOffset(area_parent));
+
+  // At the top of the viewport, the overscroll area parent latches.
+  WheelScroll(gfx::Vector2dF(0, -50));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 0),
+                   CurrentScrollOffset(OuterViewportScrollLayer()));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 50), CurrentScrollOffset(area_parent));
+}
+
+// An open overscroll area is hit-testable (via its area or backdrop) and closes
+// before the viewport scrolls.
+TEST_P(OverscrollAreaParentLayerTreeHostImplTest, OpenScrollsBeforeViewport) {
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(100, 400));
+  SetScrollOffset(OuterViewportScrollLayer(), gfx::PointF(0, 30));
+  LayerImpl* area_parent = AddClosedOverscrollAreaParent(AreaPosition::kAbove);
+  // Open the overscroll area fully, making it hit-testable in the viewport.
+  area_parent->SetHitTestOpaqueness(HitTestOpaqueness::kOpaque);
+  SetScrollOffset(area_parent, gfx::PointF(0, 0));
+  DrawFrame();
+
+  // The viewport can scroll down, but the overscroll area parent scrolls
+  // toward its closed position first.
+  WheelScroll(gfx::Vector2dF(0, 50));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 30),
+                   CurrentScrollOffset(OuterViewportScrollLayer()));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 50), CurrentScrollOffset(area_parent));
+}
+
+// When the viewport cannot scroll, the first closed overscroll area parent in
+// scroll chain order that can consume the delta latches.
+TEST_P(OverscrollAreaParentLayerTreeHostImplTest,
+       ClosedLatchInScrollChainOrder) {
+  // The viewport cannot scroll.
+  SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(100, 100));
+  // The outer overscroll area parent can only scroll down.
+  LayerImpl* outer_area_parent =
+      AddClosedOverscrollAreaParent(AreaPosition::kBelow);
+  // The inner overscroll area parent can only scroll up.
+  LayerImpl* inner_area_parent =
+      AddClosedOverscrollAreaParent(AreaPosition::kAbove);
+  DrawFrame();
+
+  // The inner overscroll area parent comes first, and can scroll up.
+  WheelScroll(gfx::Vector2dF(0, -50));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 0), CurrentScrollOffset(outer_area_parent));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 50), CurrentScrollOffset(inner_area_parent));
+
+  // Close the inner overscroll area again. It cannot scroll down, so the outer
+  // overscroll area parent latches.
+  SetScrollOffset(inner_area_parent, gfx::PointF(0, 100));
+  DrawFrame();
+  WheelScroll(gfx::Vector2dF(0, 50));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 50), CurrentScrollOffset(outer_area_parent));
+  EXPECT_POINTF_EQ(gfx::PointF(0, 100), CurrentScrollOffset(inner_area_parent));
 }
 
 TEST_P(LayerTreeHostImplTest, ScrollWithUserUnscrollableLayers) {
@@ -15653,15 +15784,25 @@ TEST_P(LayerTreeHostImplTest,
           .get(),
       ui::ScrollInputType::kTouchscreen);
 
-  EXPECT_THAT(
-      ScrollUpdateAndGetObservations(
-          host_impl_.get(),
-          UpdateState(gfx::Point(50, 50), gfx::Vector2dF(0, 10),
-                      ui::ScrollInputType::kTouchscreen),
-          ui::ScrollInputType::kTouchscreen),
-      ElementsAre(
-          Field(&ScrollUpdateEventMetrics::AppliedScrollObservation::element_id,
-                child_scroller->element_id())));
+  const auto observations = ScrollUpdateAndGetObservations(
+      host_impl_.get(),
+      UpdateState(gfx::Point(50, 50), gfx::Vector2dF(0, 10),
+                  ui::ScrollInputType::kTouchscreen),
+      ui::ScrollInputType::kTouchscreen);
+  if (settings.trees_in_viz_in_viz_process ||
+      settings.TreesInVizInClientProcess()) {
+    EXPECT_THAT(observations, IsEmpty());
+    EXPECT_FALSE(host_impl_->compositor_frame_reporting_controller()
+                     ->has_scroll_timing_buffer());
+  } else {
+    EXPECT_THAT(
+        observations,
+        ElementsAre(Field(
+            &ScrollUpdateEventMetrics::AppliedScrollObservation::element_id,
+            child_scroller->element_id())));
+    EXPECT_TRUE(host_impl_->compositor_frame_reporting_controller()
+                    ->has_scroll_timing_buffer());
+  }
 
   GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
 }
@@ -15700,6 +15841,8 @@ TEST_P(LayerTreeHostImplTest,
   LayerTreeSettings settings = DefaultSettings();
   settings.enable_scroll_performance_timing = false;
   CreateHostImpl(settings, CreateLayerTreeFrameSink());
+  EXPECT_FALSE(host_impl_->compositor_frame_reporting_controller()
+                   ->has_scroll_timing_buffer());
   SetupViewportLayersOuterScrolls(gfx::Size(100, 100), gfx::Size(1000, 1000));
   DrawFrame();
 
@@ -15745,6 +15888,95 @@ TEST_P(LayerTreeHostImplTest,
                    CurrentScrollOffset(OuterViewportScrollLayer()));
 
   GetInputHandler().ScrollEnd(/*should_snap=*/false, std::nullopt);
+}
+
+TEST_P(
+    LayerTreeHostImplTest,
+    ScrollPerformanceTimingRetainsRecordsAcrossTreeResetAndVisibilityChanges) {
+  LayerTreeSettings settings = DefaultSettings();
+  if (settings.trees_in_viz_in_viz_process ||
+      settings.TreesInVizInClientProcess()) {
+    GTEST_SKIP();
+  }
+  settings.enable_scroll_performance_timing = true;
+  CreateHostImpl(settings, CreateLayerTreeFrameSink());
+  auto* controller = host_impl_->compositor_frame_reporting_controller();
+  const auto consumer = ScrollTimingBufferConsumer::Create(
+      host_impl_->TakeScrollTimingBufferRegion());
+  ASSERT_TRUE(consumer);
+  base::SimpleTestTickClock clock;
+  clock.SetNowTicks(base::TimeTicks::Now());
+  controller->set_tick_clock(&clock);
+  base::ScopedClosureRunner restore_clock(
+      base::BindLambdaForTesting([controller] {
+        controller->set_tick_clock(base::DefaultTickClock::GetInstance());
+      }));
+  EventMetricsTestCreator creator;
+  const auto start_time = clock.NowTicks() + base::Milliseconds(1);
+  const auto scroll_id = start_time + base::Milliseconds(1);
+  clock.Advance(base::Milliseconds(16));
+  const auto args = viz::CreateBeginFrameArgsForTesting(
+      BEGINFRAME_FROM_HERE, /*source_id=*/1, /*sequence_number=*/1,
+      clock.NowTicks());
+  controller->WillBeginImplFrame(args, /*will_throttle_main=*/false);
+  EventMetrics::List events;
+  events.push_back(
+      creator.FirstGestureScrollUpdateBuilder()
+          .SetTimestamp(start_time + base::Milliseconds(2))
+          .SetDelta(1)
+          .SetDidScroll(true)
+          .SetDispatchArgs(
+              ScrollEventMetrics::DispatchBeginFrameArgs::From(args))
+          .SetScrollBeginGeneratedTimestamp(start_time)
+          .SetScrollBeginArrivalTimestamp(scroll_id)
+          .AddAppliedScrollObservation(ElementId(11))
+          .Build());
+  clock.Advance(base::Milliseconds(1));
+  controller->OnFinishImplFrame(args.frame_id, /*waiting_for_main=*/false);
+  SubmitInfo submit_info = {1, clock.NowTicks()};
+  submit_info.events_metrics.impl_event_metrics = std::move(events);
+  controller->DidSubmitCompositorFrame(submit_info, args.frame_id,
+                                       viz::BeginFrameId());
+  clock.Advance(base::Milliseconds(1));
+  viz::FrameTimingDetails details;
+  details.presentation_feedback.timestamp = clock.NowTicks();
+  controller->DidPresentCompositorFrame(/*frame_token=*/1, details);
+
+  controller->OnStoppedRequestingBeginFrames();
+  const ScrollTimingInfo expected_info{
+      .start_time = start_time,
+      .end_time = details.presentation_feedback.timestamp,
+      .input_type = ui::ScrollInputType::kTouchscreen,
+      .element_id = ElementId(11),
+  };
+  // Published records belong to the compositor, not its layer trees.
+  host_impl_->ResetTreesForTesting();
+  host_impl_->SetVisible(false);
+  host_impl_->SetVisible(true);
+
+  const auto retained_snapshot = consumer->ReadRecords();
+  EXPECT_THAT(retained_snapshot.records, ElementsAre(expected_info));
+  EXPECT_EQ(retained_snapshot.overwritten_count, 0u);
+}
+
+TEST_P(LayerTreeHostImplTest,
+       ScrollPerformanceTimingHasNoBufferForScheduledSingleThreadedMode) {
+  LayerTreeSettings settings = DefaultSettings();
+  settings.enable_scroll_performance_timing = true;
+  settings.single_thread_proxy_scheduler = true;
+  CreateHostImpl(settings, CreateLayerTreeFrameSink());
+  EXPECT_FALSE(host_impl_->compositor_frame_reporting_controller()
+                   ->has_scroll_timing_buffer());
+}
+
+TEST_P(LayerTreeHostImplTest,
+       ScrollPerformanceTimingHasNoBufferForUiCompositor) {
+  LayerTreeSettings settings = DefaultSettings();
+  settings.enable_scroll_performance_timing = true;
+  settings.is_layer_tree_for_ui = true;
+  CreateHostImpl(settings, CreateLayerTreeFrameSink());
+  EXPECT_FALSE(host_impl_->compositor_frame_reporting_controller()
+                   ->has_scroll_timing_buffer());
 }
 
 class ConcurrentImplOnlyScrollAnimationsTest : public LayerTreeHostImplTest {
@@ -15916,7 +16148,7 @@ class ConcurrentSnapAnimationsTest : public LayerTreeHostImplTest {
         gfx::RectF(0, 0, 100, 100), gfx::PointF(0, 4900));
     SnapContainerData container2(
         ScrollSnapType(false, SnapAxis::kY, SnapStrictness::kMandatory),
-        gfx::RectF(100, 100, 100, 100), gfx::PointF(0, 4900));
+        gfx::RectF(0, 100, 100, 100), gfx::PointF(0, 4900));
 
     // Add snap areas to both snap containers.
     ScrollSnapAlign start_alignment = ScrollSnapAlign(SnapAlignment::kStart);
@@ -16509,6 +16741,47 @@ class UnboundedElementTest : public LayerTreeHostImplTest {
     settings.enable_unbounded_element = true;
     return settings;
   }
+
+ protected:
+  struct FramePassIds {
+    std::vector<viz::CompositorRenderPassId> main;
+    std::vector<viz::CompositorRenderPassId> unbounded;
+  };
+
+  // Adds a layer under `parent` that draws a quad into its own render surface.
+  LayerImpl* AddSurfaceLayer(LayerImpl* parent, RenderSurfaceReason reason) {
+    auto* layer = AddLayer<SolidColorLayerImpl>(host_impl_->active_tree());
+    layer->SetBounds(gfx::Size(10, 10));
+    layer->SetDrawsContent(true);
+    layer->SetBackgroundColor(SkColors::kRed);
+    CopyProperties(parent, layer);
+    CreateEffectNode(layer).render_surface_reason = reason;
+    return layer;
+  }
+
+  static viz::CompositorRenderPassId PassId(LayerImpl* layer) {
+    return GetRenderSurface(layer)->render_pass_id();
+  }
+
+  // Draws a frame and returns the render pass ids of the main and unbounded
+  // frames, in draw order.
+  FramePassIds DrawFrameAndGetPassIds() {
+    UpdateDrawProperties(host_impl_->active_tree());
+    auto args = viz::CreateBeginFrameArgsForTesting(
+        BEGINFRAME_FROM_HERE, viz::BeginFrameArgs::kManualSourceId, 1,
+        base::TimeTicks() + base::Milliseconds(1));
+    host_impl_->WillBeginImplFrame(args);
+    TestFrameData frame;
+    EXPECT_EQ(DrawResult::kSuccess, host_impl_->PrepareToDraw(&frame));
+    FramePassIds ids{
+        base::ToVector(frame.render_passes, &viz::CompositorRenderPass::id),
+        base::ToVector(frame.unbounded_render_passes,
+                       &viz::CompositorRenderPass::id)};
+    host_impl_->DrawLayers(&frame);
+    host_impl_->DidDrawAllLayers(frame);
+    host_impl_->DidFinishImplFrame(args);
+    return ids;
+  }
 };
 INSTANTIATE_COMMIT_TO_TREE_BASE_TEST_P(UnboundedElementTest,
                                        CommitToActiveTree,
@@ -16602,6 +16875,340 @@ TEST_P(UnboundedElementTest, HasDamageWithUnboundedElementOutsideViewport) {
   host_impl_->DrawLayers(&damaged_frame);
   host_impl_->DidDrawAllLayers(damaged_frame);
   host_impl_->DidFinishImplFrame(args2);
+}
+
+class UnboundedFrameDamageTest : public UnboundedElementTest {
+ protected:
+  void TearDown() override {
+    // Releasing the host's frame sink destroys the unbounded sink too.
+    unbounded_sink_ = nullptr;
+    UnboundedElementTest::TearDown();
+  }
+
+  static viz::LocalSurfaceId MakeId(uint32_t parent_seq) {
+    return viz::LocalSurfaceId(
+        parent_seq, 1, base::UnguessableToken::CreateForTesting(1u, 2u));
+  }
+
+  void AddUnboundedLayer(const gfx::Size& size) {
+    auto* root = SetupDefaultRootLayer(gfx::Size(100, 100));
+    unbounded_layer_ = AddLayerInActiveTree();
+    unbounded_layer_->SetBounds(size);
+    unbounded_layer_->SetDrawsContent(true);
+    unbounded_layer_->SetHitTestOpaqueness(HitTestOpaqueness::kOpaque);
+    CopyProperties(root, unbounded_layer_);
+    CreateEffectNode(unbounded_layer_).render_surface_reason =
+        RenderSurfaceReason::kUnboundedElement;
+    UpdateDrawProperties(host_impl_->active_tree());
+  }
+
+  void SetUnboundedSink(const viz::LocalSurfaceId& id) {
+    unbounded_sink_ = nullptr;
+    auto sink = FakeLayerTreeFrameSink::CreateSoftware();
+    unbounded_sink_ = sink.get();
+    host_impl_->SetUnboundedFrameSink(std::move(sink), id);
+  }
+
+  // Sets up a 50x50 unbounded layer whose frames go to `unbounded_sink_`,
+  // submitting under `id`.
+  void SetUpUnboundedLayer(const viz::LocalSurfaceId& id) {
+    AddUnboundedLayer(gfx::Size(50, 50));
+    SetUnboundedSink(id);
+  }
+
+  void SetUnboundedBounds(const gfx::Size& size) {
+    unbounded_layer_->SetBounds(size);
+    UpdateDrawProperties(host_impl_->active_tree());
+  }
+
+  void DrawFrame() {
+    auto args = viz::CreateBeginFrameArgsForTesting(
+        BEGINFRAME_FROM_HERE, viz::BeginFrameArgs::kManualSourceId, seq_,
+        base::TimeTicks() + base::Milliseconds(seq_));
+    ++seq_;
+    host_impl_->WillBeginImplFrame(args);
+    TestFrameData frame;
+    frame.begin_frame_ack = viz::BeginFrameAck(args, true);
+    EXPECT_EQ(DrawResult::kSuccess, host_impl_->PrepareToDraw(&frame));
+    host_impl_->DrawLayers(&frame);
+    host_impl_->DidDrawAllLayers(frame);
+    host_impl_->DidFinishImplFrame(args);
+  }
+
+  const viz::CompositorRenderPass& LastUnboundedRootPass() {
+    CHECK(unbounded_sink_->last_sent_frame());
+    return *unbounded_sink_->last_sent_frame()->render_pass_list.back();
+  }
+
+  raw_ptr<LayerImpl> unbounded_layer_ = nullptr;
+  raw_ptr<FakeLayerTreeFrameSink> unbounded_sink_ = nullptr;
+  uint64_t seq_ = 1;
+};
+INSTANTIATE_COMMIT_TO_TREE_BASE_TEST_P(UnboundedFrameDamageTest,
+                                       CommitToActiveTree,
+                                       CommitToPendingTree);
+
+TEST_P(UnboundedFrameDamageTest, FrameSinkAfterFirstDrawForcesFullDamage) {
+  // The surface can be drawn, consuming its damage, before the frame sink
+  // arrives.
+  AddUnboundedLayer(gfx::Size(50, 50));
+  DrawFrame();
+
+  SetUnboundedSink(MakeId(1));
+  DrawFrame();
+  EXPECT_EQ(1u, unbounded_sink_->num_sent_frames());
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 50), LastUnboundedRootPass().damage_rect);
+  EXPECT_TRUE(LastUnboundedRootPass().has_damage_from_contributing_content);
+}
+
+TEST_P(UnboundedFrameDamageTest, GrowBeforeNewLocalSurfaceIdIsClamped) {
+  SetUpUnboundedLayer(MakeId(1));
+  DrawFrame();
+
+  // Viz rejects size changes under the same LocalSurfaceId, so the frame is
+  // clamped to the previous size.
+  SetUnboundedBounds(gfx::Size(50, 120));
+  DrawFrame();
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 50), LastUnboundedRootPass().output_rect);
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 50), LastUnboundedRootPass().damage_rect);
+
+  // The clamped frame consumed the resize damage, so the first frame under
+  // the new LocalSurfaceId must still be fully damaged.
+  host_impl_->SetUnboundedLocalSurfaceId(MakeId(2));
+  DrawFrame();
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 120), LastUnboundedRootPass().output_rect);
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 120), LastUnboundedRootPass().damage_rect);
+  EXPECT_TRUE(LastUnboundedRootPass().has_damage_from_contributing_content);
+}
+
+TEST_P(UnboundedFrameDamageTest, ViewportDamageDoesNotForceFullDamage) {
+  SetUpUnboundedLayer(MakeId(1));
+  DrawFrame();
+
+  // Partial main viewport damage doesn't expand partial unbounded damage.
+  host_impl_->SetViewportDamage(gfx::Rect(5, 5, 10, 10));
+  unbounded_layer_->UnionUpdateRect(gfx::Rect(15, 15, 25, 25));
+  DrawFrame();
+  EXPECT_EQ(gfx::Rect(15, 15, 25, 25), LastUnboundedRootPass().damage_rect);
+
+  // Main viewport damage alone doesn't damage the unbounded frame.
+  host_impl_->SetViewportDamage(gfx::Rect(5, 5, 10, 10));
+  DrawFrame();
+  EXPECT_EQ(gfx::Rect(), LastUnboundedRootPass().damage_rect);
+  EXPECT_FALSE(LastUnboundedRootPass().has_damage_from_contributing_content);
+}
+
+TEST_P(UnboundedFrameDamageTest,
+       ClampedResizeDoesNotForceFullDamageOnSubsequentFrames) {
+  SetUpUnboundedLayer(MakeId(1));
+  DrawFrame();
+
+  // Resize before a new LocalSurfaceId arrives; this frame is clamped.
+  SetUnboundedBounds(gfx::Size(50, 120));
+  DrawFrame();
+
+  // Subsequent frames under the same LocalSurfaceId where only the main
+  // viewport is damaged must not force full damage on the unbounded frame.
+  host_impl_->SetViewportDamage(gfx::Rect(5, 5, 10, 10));
+  DrawFrame();
+  EXPECT_EQ(gfx::Rect(0, 0, 50, 50), LastUnboundedRootPass().output_rect);
+  EXPECT_EQ(gfx::Rect(), LastUnboundedRootPass().damage_rect);
+  EXPECT_FALSE(LastUnboundedRootPass().has_damage_from_contributing_content);
+}
+
+TEST_P(UnboundedFrameDamageTest,
+       RepeatedShowDismissReleasesResourcePoolMemory) {
+  constexpr gfx::Size kSize(50, 50);
+  constexpr int kCycles = 3;
+
+  // Build the unbounded subtree on the sync tree so PictureLayerImpl accepts a
+  // RasterSource under both CommitToActiveTree and CommitToPendingTree.
+  EnsureSyncTree();
+  LayerTreeImpl* sync_tree = host_impl_->sync_tree();
+  auto* root = SetupRootLayer<LayerImpl>(sync_tree, gfx::Size(100, 100));
+  auto* unbounded = AddLayer<LayerImpl>(sync_tree);
+  unbounded->SetBounds(kSize);
+  unbounded->SetDrawsContent(true);
+  unbounded->SetHitTestOpaqueness(HitTestOpaqueness::kOpaque);
+  CopyProperties(root, unbounded);
+  CreateEffectNode(unbounded).render_surface_reason =
+      RenderSurfaceReason::kUnboundedElement;
+
+  auto* sync_picture_layer = AddLayer<FakePictureLayerImpl>(
+      sync_tree, FakeRasterSource::CreateFilled(kSize));
+  const int picture_layer_id = sync_picture_layer->id();
+  sync_picture_layer->SetBounds(kSize);
+  sync_picture_layer->SetDrawsContent(true);
+  CopyProperties(unbounded, sync_picture_layer);
+  UpdateDrawProperties(sync_tree);
+  if (!host_impl_->CommitsToActiveTree()) {
+    host_impl_->ActivateSyncTree();
+  }
+
+  auto* picture_layer = static_cast<FakePictureLayerImpl*>(
+      host_impl_->active_tree()->LayerById(picture_layer_id));
+  ASSERT_TRUE(picture_layer);
+
+  ResourcePool* pool = host_impl_->resource_pool();
+  ASSERT_TRUE(pool);
+
+  for (int i = 0; i < kCycles; ++i) {
+    auto sink = FakeLayerTreeFrameSink::CreateSoftware();
+    sink->set_auto_return_resources(false);
+    auto* sink_ptr = sink.get();
+    host_impl_->SetUnboundedFrameSink(std::move(sink), MakeId(i + 1));
+
+    if (picture_layer->num_tilings() == 0) {
+      picture_layer->AddTiling(gfx::AxisTransform2d(1.f, gfx::Vector2dF()))
+          ->set_resolution(HIGH_RESOLUTION);
+    } else {
+      picture_layer->tilings()->tiling_at(0)->set_resolution(HIGH_RESOLUTION);
+    }
+    picture_layer->CreateAllTiles();
+    host_impl_->tile_manager()->InitializeTilesWithResourcesForTesting(
+        picture_layer->HighResTiling()->AllTilesForTesting());
+    UpdateDrawProperties(host_impl_->active_tree());
+
+    DrawFrame();
+    ASSERT_TRUE(sink_ptr->last_sent_frame());
+    ASSERT_FALSE(sink_ptr->last_sent_frame()->resource_list.empty());
+    ASSERT_GT(pool->memory_usage_bytes(), 0u);
+
+    // Release the layer's tiles (moving them to ResourcePool's busy list) and
+    // dismiss the unbounded frame sink.
+    picture_layer->ReleaseResources();
+    sink_ptr = nullptr;
+    host_impl_->DismissUnboundedFrameSink();
+
+    // Nothing stays busy across cycles.
+    EXPECT_EQ(0u, pool->memory_usage_bytes()) << "cycle " << i;
+    EXPECT_EQ(0u, pool->GetBusyResourceCountForTesting()) << "cycle " << i;
+  }
+  EXPECT_EQ(0u, host_impl_->resource_provider()->num_resources_for_testing());
+}
+
+class SingleResourceLayer : public LayerImpl {
+ public:
+  static std::unique_ptr<SingleResourceLayer>
+  Create(LayerTreeImpl* tree_impl, int id, viz::ResourceId resource_id) {
+    return std::make_unique<SingleResourceLayer>(tree_impl, id, resource_id);
+  }
+
+  SingleResourceLayer(LayerTreeImpl* tree_impl,
+                      int id,
+                      viz::ResourceId resource_id)
+      : LayerImpl(tree_impl, id), resource_id_(resource_id) {}
+
+  void AppendQuads(const AppendQuadsContext& context,
+                   viz::CompositorRenderPass* render_pass,
+                   AppendQuadsData* append_quads_data) override {
+    viz::SharedQuadState* sqs = render_pass->CreateAndAppendSharedQuadState();
+    PopulateSharedQuadState(sqs, contents_opaque());
+    gfx::Rect rect(bounds());
+    render_pass->CreateAndAppendDrawQuad<viz::TileDrawQuad>()->SetNew(
+        sqs, rect, rect, /*needs_blending=*/false, resource_id_,
+        gfx::RectF(0, 0, 1, 1), /*nearest_neighbor=*/false,
+        /*force_anti_aliasing_off=*/false);
+  }
+
+ private:
+  viz::ResourceId resource_id_;
+};
+
+// Frame sink that records when it's destroyed.
+class DestructionObservingFrameSink : public FakeLayerTreeFrameSink {
+ public:
+  explicit DestructionObservingFrameSink(bool* destroyed)
+      : FakeLayerTreeFrameSink(nullptr, nullptr), destroyed_(destroyed) {
+    set_auto_return_resources(false);
+  }
+  ~DestructionObservingFrameSink() override { *destroyed_ = true; }
+
+ private:
+  raw_ptr<bool> destroyed_;
+};
+
+TEST_P(UnboundedFrameDamageTest, ReleaseMainFrameSinkDismissesUnboundedSink) {
+  AddUnboundedLayer(gfx::Size(50, 50));
+  bool sink_destroyed = false;
+  auto sink = std::make_unique<DestructionObservingFrameSink>(&sink_destroyed);
+  auto* sink_ptr = sink.get();
+  host_impl_->SetUnboundedFrameSink(std::move(sink), MakeId(1));
+
+  viz::ClientResourceProvider* provider = host_impl_->resource_provider();
+  std::optional<bool> release;
+  viz::ResourceId id = provider->ImportResource(
+      viz::TransferableResource::Make(
+          gpu::ClientSharedImage::CreateSoftwareForTesting(),
+          viz::TransferableResource::ResourceSource::kTest, gpu::SyncToken()),
+      base::BindOnce([](std::optional<bool>* release, const gpu::SyncToken&,
+                        bool lost) { *release = lost; },
+                     &release));
+
+  auto* resource_layer =
+      AddLayer<SingleResourceLayer>(host_impl_->active_tree(), id);
+  resource_layer->SetBounds(gfx::Size(10, 10));
+  resource_layer->SetDrawsContent(true);
+  CopyProperties(unbounded_layer_, resource_layer);
+  UpdateDrawProperties(host_impl_->active_tree());
+  DrawFrame();
+  ASSERT_TRUE(sink_ptr->last_sent_frame());
+  ASSERT_EQ(1u, sink_ptr->last_sent_frame()->resource_list.size());
+  sink_ptr = nullptr;
+
+  // Releasing the main frame sink releases every exported resource, so the
+  // unbounded frame sink, whose frames use them, is dismissed too.
+  host_impl_->ReleaseLayerTreeFrameSink();
+  EXPECT_TRUE(sink_destroyed);
+
+  // The resource is released once, as lost, when its owner removes it.
+  provider->RemoveImportedResource(id);
+  ASSERT_TRUE(release.has_value());
+  EXPECT_TRUE(*release);
+  EXPECT_EQ(0u, provider->num_resources_for_testing());
+}
+
+// A render surface inside an unbounded element (e.g. for a pressed button's
+// ripple) draws into the unbounded frame, so its render pass must be in that
+// frame too. Viz rejects a frame whose CompositorRenderPassDrawQuad references
+// a render pass it doesn't contain.
+TEST_P(UnboundedElementTest, DescendantRenderSurfaceInUnboundedFrame) {
+  auto* root = SetupDefaultRootLayer(gfx::Size(100, 100));
+  auto* unbounded =
+      AddSurfaceLayer(root, RenderSurfaceReason::kUnboundedElement);
+  auto* child = AddSurfaceLayer(unbounded, RenderSurfaceReason::kTest);
+  // Two levels down, so the whole render target chain is walked.
+  auto* grandchild = AddSurfaceLayer(child, RenderSurfaceReason::kTest);
+  auto* sibling = AddSurfaceLayer(root, RenderSurfaceReason::kTest);
+
+  FramePassIds ids = DrawFrameAndGetPassIds();
+  EXPECT_THAT(ids.unbounded, ElementsAre(PassId(grandchild), PassId(child),
+                                         PassId(unbounded)));
+  // A surface outside the unbounded element stays in the main frame.
+  EXPECT_THAT(ids.main, ElementsAre(PassId(sibling), PassId(root)));
+}
+
+// When only a surface inside the unbounded element draws a pass (here for a
+// copy request, while the element itself is transparent), the pass stays in
+// the main frame and the unbounded frame is empty.
+TEST_P(UnboundedElementTest,
+       CopyRequestInsideHiddenUnboundedElementStaysInMainFrame) {
+  auto* root = SetupDefaultRootLayer(gfx::Size(100, 100));
+  auto* unbounded =
+      AddSurfaceLayer(root, RenderSurfaceReason::kUnboundedElement);
+  GetEffectNode(unbounded)->opacity = 0.f;
+  auto* child = AddSurfaceLayer(unbounded, RenderSurfaceReason::kCopyRequest);
+  EffectNode* child_node = GetEffectNode(child);
+  child_node->has_copy_request = true;
+  host_impl_->active_tree()
+      ->property_trees()
+      ->effect_tree_mutable()
+      .AddCopyRequest(child_node->id,
+                      viz::CopyOutputRequest::CreateStubForTesting());
+
+  FramePassIds ids = DrawFrameAndGetPassIds();
+  EXPECT_THAT(ids.unbounded, IsEmpty());
+  EXPECT_THAT(ids.main, ElementsAre(PassId(child), PassId(root)));
 }
 
 TEST_P(LayerTreeHostImplTest, CollectTrackedElementRects) {

@@ -26,14 +26,16 @@
 #include "chrome/renderer/accessibility/ax_tree_distiller.h"
 #include "chrome/renderer/accessibility/phrase_segmentation/dependency_parser_model.h"
 #include "chrome/renderer/accessibility/read_anything/read_aloud_app_model.h"
-#include "chrome/renderer/accessibility/read_anything/read_aloud_traversal_utils.h"
 #include "chrome/renderer/accessibility/read_anything/read_anything_distiller.h"
+#include "chrome/renderer/accessibility/read_anything/read_anything_distiller_factory.h"
 #include "chrome/renderer/accessibility/read_anything/read_anything_test_utils.h"
 #include "components/translate/core/common/translate_features.h"
+#include "components/ukm/test_ukm_recorder.h"
 #include "content/public/test/mock_render_thread.h"
 #include "gin/array_buffer.h"
 #include "gin/public/isolate_holder.h"
 #include "gin/v8_initializer.h"
+#include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "services/strings/grit/services_strings.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -129,6 +131,7 @@ class MockReadAnythingUntrustedPageHandler
   MOCK_METHOD(void, OnFontSizeChange, (double font_size), (override));
   MOCK_METHOD(void, OnLinksEnabledChanged, (bool enabled), (override));
   MOCK_METHOD(void, OnTranslationRequested, (), (override));
+  MOCK_METHOD(void, OnSendFeedback, (), (override));
   MOCK_METHOD(void, OnImagesEnabledChanged, (bool enabled), (override));
   MOCK_METHOD(void, OnSpeechRateChange, (double rate), (override));
   MOCK_METHOD(void,
@@ -163,7 +166,6 @@ class MockReadAnythingUntrustedPageHandler
               OnDistillationStatus,
               (read_anything::mojom::DistillationStatus, int word_count),
               (override));
-  MOCK_METHOD(void, GetPresentationState, (), (override));
   MOCK_METHOD(void, CloseUI, (), (override));
   MOCK_METHOD(void, TogglePinState, (), (override));
   MOCK_METHOD(void, TogglePresentation, (), (override));
@@ -191,8 +193,8 @@ class MockReadAnythingUntrustedPageHandler
 };
 
 using testing::ElementsAre;
-using testing::IsEmpty;
 using testing::Mock;
+using testing::SizeIs;
 
 class ReadAnythingAppControllerTest : public testing::Test {
  public:
@@ -220,6 +222,10 @@ class ReadAnythingAppControllerTest : public testing::Test {
     controller_ = cppgc::MakeGarbageCollected<ReadAnythingAppController>(
         isolate_holder_->isolate()->GetCppHeap()->GetAllocationHandle(),
         /*render_frame=*/nullptr);
+
+    auto test_ukm_recorder = std::make_unique<ukm::TestUkmRecorder>();
+    test_ukm_recorder_ = test_ukm_recorder.get();
+    controller_->ukm_recorder_ = std::move(test_ukm_recorder);
   }
 
   void SetUp() override {
@@ -238,6 +244,8 @@ class ReadAnythingAppControllerTest : public testing::Test {
         .Times(testing::AnyNumber());
     EXPECT_CALL(page_handler_, OnDistillationStatus(testing::_, testing::_))
         .Times(testing::AnyNumber());
+    EXPECT_CALL(page_handler_, AckReadingModeHidden())
+        .Times(testing::AnyNumber());
 
     // Set distiller for testing.
     auto distiller = std::make_unique<MockAXTreeDistiller>(nullptr);
@@ -248,7 +256,8 @@ class ReadAnythingAppControllerTest : public testing::Test {
     tree_id_ = ui::AXTreeID::CreateNewAXTreeID();
 
     // Set presentation state to opened so distillation is not paused.
-    controller_->OnGetPresentationState(
+    controller_->OnReadingModeShown(
+        read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
         read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
 
     DoInitialDistillation();
@@ -307,6 +316,7 @@ class ReadAnythingAppControllerTest : public testing::Test {
       controller_ = nullptr;
     }
     distiller_ = nullptr;
+    test_ukm_recorder_ = nullptr;
     isolate_holder_.reset();
     testing::Test::TearDown();
   }
@@ -323,6 +333,21 @@ class ReadAnythingAppControllerTest : public testing::Test {
   // kReadAnythingDistillerRefactor.
   ReadAnythingDistiller* active_distiller() {
     return controller_->active_distiller_.get();
+  }
+
+  // Replaces the controller's distiller factory with a `FactoryT`, built with
+  // the same arguments the controller uses. Used for
+  // kReadAnythingDistillerRefactor.
+  template <typename FactoryT>
+  void SetDistillerFactory() {
+    controller_->active_distiller_.reset();
+    controller_->distiller_factory_ = std::make_unique<FactoryT>(
+        /*render_frame=*/nullptr,
+        base::BindRepeating(&ReadAnythingAppModel::is_screen_ai_service_ready,
+                            base::Unretained(&controller_->model_)),
+        base::BindRepeating(
+            &ReadAnythingAppController::RequestReadabilityDistillation,
+            controller_->weak_ptr_factory_.GetWeakPtr()));
   }
 
   // Delivers pending replies from the page handler to the controller.
@@ -358,6 +383,24 @@ class ReadAnythingAppControllerTest : public testing::Test {
         .Times(testing::AnyNumber());
     EXPECT_CALL(page_handler_, OnDistillationStatus(testing::_, testing::_))
         .Times(testing::AnyNumber());
+    EXPECT_CALL(page_handler_, AckReadingModeHidden())
+        .Times(testing::AnyNumber());
+  }
+
+  // Closes Reading Mode, then reopens it in `state`.
+  void CloseAndReopen(
+      read_anything::mojom::ReadAnythingPresentationState state) {
+    // Closing acks the hide. Allow that even in tests that cleared the
+    // expectations on `page_handler_`.
+    EXPECT_CALL(page_handler_, AckReadingModeHidden())
+        .Times(testing::AnyNumber());
+    controller_->OnReadingModeHidden(
+        /*tab_active=*/true,
+        read_anything::mojom::ReadAnythingPresentationState::kInactive);
+    controller_->OnReadingModeShown(
+        read_anything::mojom::ReadAnythingOpenTrigger::
+            kReadAnythingTogglePresentationButton,
+        state);
   }
 
   void SendBatchUpdates() {
@@ -417,19 +460,26 @@ class ReadAnythingAppControllerTest : public testing::Test {
     AccessibilityEventReceived({std::move(update)});
   }
 
-  std::u16string MoveToNextGranularityAndGetText() {
-    controller().MovePositionToNextGranularity();
-    return controller().GetCurrentTextContent();
+  // Simulates the user selecting text from node 2 to node 3 on the main page.
+  // Unlike SetMainPageSelection(), this updates the tree's selection, so the
+  // selection is processed as a non-collapsed selection on the page.
+  void SelectTextOnPage() {
+    ui::AXTreeUpdate update;
+    test::SetUpdateTreeID(&update, tree_id_);
+    update.has_tree_data = true;
+    update.tree_data.sel_anchor_object_id = 2;
+    update.tree_data.sel_anchor_offset = 0;
+    update.tree_data.sel_focus_object_id = 3;
+    update.tree_data.sel_focus_offset = 1;
+    AccessibilityEventReceived({std::move(update)});
   }
 
-  std::vector<ReadAloudTextSegment> MoveToNextGranularityAndGetSegments() {
-    controller().MovePositionToNextGranularity();
-    return GetCurrentTextSegments(model().GetCurrentlyVisibleNodes());
-  }
-
-  std::vector<ReadAloudTextSegment> MoveToPreviousGranularityAndGetSegments() {
-    controller().MovePositionToPreviousGranularity();
-    return GetCurrentTextSegments(model().GetCurrentlyVisibleNodes());
+  // Opens reading mode to translate a PDF, and then fails the translation.
+  void FailAwaitedTranslation() {
+    controller().OnReadingModeShown(
+        read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+        read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+    controller().OnTranslationFailed();
   }
 
   void ProcessDisplayNodes(const std::vector<ui::AXNodeID>& content_node_ids) {
@@ -453,19 +503,6 @@ class ReadAnythingAppControllerTest : public testing::Test {
     }
 
     OnAXTreeDistilled(tree_id_, node_ids);
-    controller().InitAXPositionWithNode(nodes[0].id);
-  }
-
-  void InitializeWithAndProcessNodes(std::vector<ui::AXNodeData> nodes) {
-    SendUpdateWithNodes(nodes);
-
-    std::vector<int> node_ids;
-    for (const ui::AXNodeData& node : nodes) {
-      node_ids.push_back(node.id);
-    }
-
-    ProcessDisplayNodes(node_ids);
-    controller().InitAXPositionWithNode(nodes[0].id);
   }
 
   void EnableReadAnythingTranslateEntryPoint() {
@@ -474,15 +511,10 @@ class ReadAnythingAppControllerTest : public testing::Test {
         features::kReadAnythingTranslateEntryPoint);
   }
 
-  void EnableLineFocus() {
+  void EnableReadAnythingSendFeedback() {
     scoped_feature_list_.Reset();
-    scoped_feature_list_.InitAndEnableFeature(features::kReadAnythingLineFocus);
-  }
-
-  void DisableLineFocus() {
-    scoped_feature_list_.Reset();
-    scoped_feature_list_.InitAndDisableFeature(
-        features::kReadAnythingLineFocus);
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kReadAnythingSendFeedback);
   }
 
   void StartLineFocusSession() { controller_->StartLineFocusSession(); }
@@ -505,45 +537,9 @@ class ReadAnythingAppControllerTest : public testing::Test {
     controller_->IncrementLineFocusSpeechLines();
   }
 
-  void ExpectNodesMapToEntireText(std::vector<ReadAloudTextSegment> segments,
-                                  std::vector<ui::AXNodeID> node_ids,
-                                  std::vector<std::u16string> texts) {
-    EXPECT_EQ(segments.size(), node_ids.size());
-    EXPECT_EQ(segments.size(), texts.size());
-    for (int i = 0; i < segments.size(); i++) {
-      EXPECT_EQ(segments.at(i).id, node_ids.at(i));
-      EXPECT_EQ(segments.at(i).text_start, 0);
-      EXPECT_EQ(segments.at(i).text_end, texts.at(i).length());
-    }
-  }
-
-  void ExpectCurrentSegments(
-      std::vector<ReadAloudTextSegment> expected_segments) {
-    std::vector<ReadAloudTextSegment> segments = GetCurrentTextSegments();
-    EXPECT_EQ(segments.size(), expected_segments.size());
-    for (int i = 0; i < segments.size(); i++) {
-      EXPECT_EQ(segments.at(i).id, expected_segments.at(i).id);
-      EXPECT_EQ(segments.at(i).text_start, expected_segments.at(i).text_start);
-      EXPECT_EQ(segments.at(i).text_end, expected_segments.at(i).text_end);
-    }
-  }
-
-  void MoveToNextAndAssertEmpty() {
-    EXPECT_EQ(MoveToNextGranularityAndGetText(), u"");
-  }
-
-  std::vector<ReadAloudTextSegment> GetCurrentTextSegments(
-      bool is_pdf = false,
-      bool is_docs = false) {
-    return read_aloud_model().GetCurrentTextSegments(
-        is_pdf, is_docs, model().GetCurrentlyVisibleNodes());
-  }
-
   static constexpr ui::AXNodeID kId1 = 2;
   static constexpr ui::AXNodeID kId2 = 3;
   static constexpr ui::AXNodeID kId3 = 4;
-  static constexpr ui::AXNodeID kId4 = 12;
-  static constexpr ui::AXNodeID kId5 = 100;
 
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
@@ -555,6 +551,7 @@ class ReadAnythingAppControllerTest : public testing::Test {
 
   ui::AXTreeID tree_id_;
   raw_ptr<MockAXTreeDistiller> distiller_ = nullptr;
+  raw_ptr<ukm::TestUkmRecorder> test_ukm_recorder_ = nullptr;
   testing::StrictMock<MockReadAnythingUntrustedPageHandler> page_handler_;
   base::test::ScopedFeatureList scoped_feature_list_;
 
@@ -617,24 +614,12 @@ TEST_F(ReadAnythingAppControllerTest, OnDeviceLocked_ResetsWordsHeard) {
 
 TEST_F(ReadAnythingAppControllerTest,
        OnDeviceLocked_LogsLineFocusSessionWithFlag) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   StartLineFocusSession();
   controller().OnDeviceLocked();
 
   histogram_tester.ExpectTotalCount(
       "Accessibility.ReadAnything.LineFocusSessionLength", 1);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       OnDeviceLocked_DoesNotLogLineFocusSessionWithoutFlag) {
-  DisableLineFocus();
-  base::HistogramTester histogram_tester;
-  StartLineFocusSession();
-  controller().OnDeviceLocked();
-
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionLength", 0);
 }
 #endif
 
@@ -646,7 +631,8 @@ TEST_F(ReadAnythingAppControllerTest, OnIsAudioCurrentlyPlayingChanged) {
 }
 
 TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_SendsAck) {
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_CALL(page_handler_, AckReadingModeHidden()).Times(1);
 }
 
@@ -655,16 +641,19 @@ TEST_F(ReadAnythingAppControllerTest,
   read_aloud_model().SetSpeechPlaying(false);
   base::HistogramTester histogram_tester;
 
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_EQ(0, histogram_tester.GetTotalSum(
                    ReadAloudAppModel::kSpeechStopSourceHistogramName));
 
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_EQ(0, histogram_tester.GetTotalSum(
                    ReadAloudAppModel::kSpeechStopSourceHistogramName));
 
   read_aloud_model().SetSpeechPlaying(true);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   histogram_tester.ExpectUniqueSample(
       ReadAloudAppModel::kSpeechStopSourceHistogramName,
       ReadAloudAppModel::ReadAloudStopSource::kCloseReadingMode, 1);
@@ -676,7 +665,8 @@ TEST_F(ReadAnythingAppControllerTest,
   read_aloud_model().SetSpeechPlaying(true);
   base::HistogramTester histogram_tester;
 
-  controller().OnReadingModeHidden(false);
+  controller().OnReadingModeHidden(
+      false, read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
 
   EXPECT_EQ(0, histogram_tester.GetTotalSum(
                    ReadAloudAppModel::kSpeechStopSourceHistogramName));
@@ -686,7 +676,8 @@ TEST_F(ReadAnythingAppControllerTest,
 TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_LogsWordsSeen) {
   base::HistogramTester histogram_tester;
   controller().UpdateWordsSeen(123);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   histogram_tester.ExpectUniqueSample(
       ReadAnythingAppController::kWordsSeenHistogramName, 123, 1);
@@ -697,7 +688,8 @@ TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeHidden_LogsWordsSeenIfTabNotActive) {
   base::HistogramTester histogram_tester;
   controller().UpdateWordsSeen(123);
-  controller().OnReadingModeHidden(false);
+  controller().OnReadingModeHidden(
+      false, read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
 
   histogram_tester.ExpectUniqueSample(
       ReadAnythingAppController::kWordsSeenHistogramName, 123, 1);
@@ -706,7 +698,8 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_ResetsWordsSeen) {
   controller().UpdateWordsSeen(123);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   EXPECT_EQ(0, model().words_seen());
   EXPECT_CALL(page_handler_, AckReadingModeHidden());
@@ -715,7 +708,8 @@ TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_ResetsWordsSeen) {
 TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_LogsWordsHeard) {
   base::HistogramTester histogram_tester;
   controller().UpdateWordsHeard(123);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   histogram_tester.ExpectUniqueSample(
       ReadAnythingAppController::kWordsHeardHistogramName, 123, 1);
@@ -726,7 +720,8 @@ TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeHidden_LogsWordsHeardIfTabNotActive) {
   base::HistogramTester histogram_tester;
   controller().UpdateWordsHeard(123);
-  controller().OnReadingModeHidden(false);
+  controller().OnReadingModeHidden(
+      false, read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
 
   histogram_tester.ExpectUniqueSample(
       ReadAnythingAppController::kWordsHeardHistogramName, 123, 1);
@@ -735,7 +730,8 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_ResetsWordsHeard) {
   controller().UpdateWordsHeard(123);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   EXPECT_EQ(0, model().words_heard());
   EXPECT_CALL(page_handler_, AckReadingModeHidden());
@@ -757,25 +753,13 @@ TEST_F(ReadAnythingAppControllerTest, OnDistilled_Screen2x_LogsMetric) {
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeHidden_LogsLineFocusSessionWithFlag) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   StartLineFocusSession();
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   histogram_tester.ExpectTotalCount(
       "Accessibility.ReadAnything.LineFocusSessionLength", 1);
-  EXPECT_CALL(page_handler_, AckReadingModeHidden());
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       OnReadingModeHidden_DoesNotLogLineFocusSessionWithoutFlag) {
-  DisableLineFocus();
-  base::HistogramTester histogram_tester;
-  StartLineFocusSession();
-  controller().OnReadingModeHidden(true);
-
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionLength", 0);
   EXPECT_CALL(page_handler_, AckReadingModeHidden());
 }
 
@@ -832,24 +816,12 @@ TEST_F(ReadAnythingAppControllerTest, OnTabWillDetach_ResetsWordsHeard) {
 
 TEST_F(ReadAnythingAppControllerTest,
        OnTabWillDetach_LogsLineFocusSessionWithFlag) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   StartLineFocusSession();
   controller().OnTabWillDetach();
 
   histogram_tester.ExpectTotalCount(
       "Accessibility.ReadAnything.LineFocusSessionLength", 1);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       OnTabWillDetach_DoesNotLogLineFocusSessionWithoutFlag) {
-  DisableLineFocus();
-  base::HistogramTester histogram_tester;
-  StartLineFocusSession();
-  controller().OnTabWillDetach();
-
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionLength", 0);
 }
 
 TEST_F(ReadAnythingAppControllerTest, OnUrlInformationSet_LogsReload) {
@@ -1158,7 +1130,6 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnSettingsRestoredFromPrefs_WithLineFocusFlag) {
-  EnableLineFocus();
   auto line_spacing = read_anything::mojom::LineSpacing::kVeryLoose;
   auto letter_spacing = read_anything::mojom::LetterSpacing::kVeryWide;
   std::string font_name = "Roboto";
@@ -1190,31 +1161,14 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       StartLineFocusSession_DoesNothingWithoutFlag) {
-  DisableLineFocus();
-  StartLineFocusSession();
-  ASSERT_FALSE(model().line_focus_session_start_time().has_value());
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        StartLineFocusSession_StartsSessionWithFlag) {
-  EnableLineFocus();
   StartLineFocusSession();
   ASSERT_TRUE(model().line_focus_session_start_time().has_value());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       AddLineFocusScrollDistance_DoesNothingWithoutFlag) {
-  DisableLineFocus();
-  const int distance = 100;
-  AddLineFocusScrollDistance(distance);
-  ASSERT_EQ(model().line_focus_scroll_distance(), 0);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        AddLineFocusScrollDistance_AddsDistanceWithFlag) {
   const int distance = 100;
-  EnableLineFocus();
 
   AddLineFocusScrollDistance(distance);
   ASSERT_EQ(model().line_focus_scroll_distance(), distance);
@@ -1224,17 +1178,8 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       AddLineFocusMouseDistance_DoesNothingWithoutFlag) {
-  DisableLineFocus();
-  const int distance = 100;
-  AddLineFocusMouseDistance(distance);
-  ASSERT_EQ(model().line_focus_scroll_distance(), 0);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        AddLineFocusMouseDistance_AddsDistanceWithFlag) {
   const int distance = 100;
-  EnableLineFocus();
 
   AddLineFocusMouseDistance(distance);
   ASSERT_EQ(model().line_focus_mouse_distance(), distance);
@@ -1244,15 +1189,7 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       IncrementLineFocusKeyboardLines_DoesNothingWithoutFlag) {
-  DisableLineFocus();
-  IncrementLineFocusKeyboardLines();
-  ASSERT_EQ(model().line_focus_keyboard_lines(), 0);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        IncrementLineFocusKeyboardLines_IncrementsWithFlag) {
-  EnableLineFocus();
 
   IncrementLineFocusKeyboardLines();
   ASSERT_EQ(model().line_focus_keyboard_lines(), 1);
@@ -1262,15 +1199,7 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       IncrementLineFocusSpeechLines_DoesNothingWithoutFlag) {
-  DisableLineFocus();
-  IncrementLineFocusSpeechLines();
-  ASSERT_EQ(model().line_focus_speech_lines(), 0);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        IncrementLineFocusSpeechLines_IncrementsWithFlag) {
-  EnableLineFocus();
 
   IncrementLineFocusSpeechLines();
   ASSERT_EQ(model().line_focus_speech_lines(), 1);
@@ -1280,32 +1209,7 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       LogLineFocusSession_DoesNothingWithoutFlag) {
-  DisableLineFocus();
-  base::HistogramTester histogram_tester;
-  StartLineFocusSession();
-  model().set_line_focus_mouse_distance(1000);
-  model().set_line_focus_scroll_distance(348);
-  model().set_line_focus_keyboard_lines(25);
-  model().set_line_focus_speech_lines(102);
-
-  LogLineFocusSession();
-
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionLength", 0);
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionMouseDistance", 0);
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionScrollDistance", 0);
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionKeyboardLines", 0);
-  histogram_tester.ExpectTotalCount(
-      "Accessibility.ReadAnything.LineFocusSessionSpeechLines", 0);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        LogLineFocusSession_DoesNothingIfNeverStarted) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   model().set_line_focus_mouse_distance(1000);
   model().set_line_focus_scroll_distance(348);
@@ -1327,7 +1231,6 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest, LogLineFocusSession_IncrementsWithFlag) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   StartLineFocusSession();
   const int mouse_distance = 2001;
@@ -1358,7 +1261,6 @@ TEST_F(ReadAnythingAppControllerTest, LogLineFocusSession_IncrementsWithFlag) {
 }
 
 TEST_F(ReadAnythingAppControllerTest, LogLineFocusSession_ResetsSession) {
-  EnableLineFocus();
   StartLineFocusSession();
   const int mouse_distance = 2001;
   const int scroll_distance = 202;
@@ -1380,7 +1282,6 @@ TEST_F(ReadAnythingAppControllerTest, LogLineFocusSession_ResetsSession) {
 
 TEST_F(ReadAnythingAppControllerTest,
        TurningLineFocusOffThenClosingReadingModeLogsOneSession) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
 
   auto line_focus = read_anything::mojom::LineFocus::kLineCursor;
@@ -1398,58 +1299,12 @@ TEST_F(ReadAnythingAppControllerTest,
       "Accessibility.ReadAnything.LineFocusSessionLength", 1);
 
   EXPECT_CALL(page_handler_, AckReadingModeHidden()).Times(1);
-  controller().OnReadingModeHidden(/*tab_active=*/true);
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   histogram_tester.ExpectTotalCount(
       "Accessibility.ReadAnything.LineFocusSessionLength", 1);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       OnSettingsRestoredFromPrefs_WithLineFocusFlagDisabled) {
-  DisableLineFocus();
-  auto line_spacing = read_anything::mojom::LineSpacing::kVeryLoose;
-  auto letter_spacing = read_anything::mojom::LetterSpacing::kVeryWide;
-  std::string font_name = "Roboto";
-  double font_size = 3.0;
-  bool links_enabled = false;
-  bool images_enabled = true;
-  auto color = read_anything::mojom::Colors::kDefaultValue;
-  int color_value = 0;
-  double speech_rate = 1.5;
-  std::string voice_value = "Italian voice 3";
-  std::string language_value = "it";
-  base::DictValue voices = base::DictValue();
-  voices.Set(language_value, voice_value);
-  base::ListValue languages_enabled_in_pref = base::ListValue();
-  languages_enabled_in_pref.Append(language_value);
-  auto highlight_granularity =
-      read_anything::mojom::HighlightGranularity::kDefaultValue;
-  int highlight_granularity_value = 0;
-  auto line_focus_enabled_mode = read_anything::mojom::LineFocus::kLineCursor;
-
-  controller().SetLanguageForTesting(language_value);
-
-  controller().OnSettingsRestoredFromPrefs(
-      line_spacing, letter_spacing, font_name, font_size, links_enabled,
-      images_enabled, color, speech_rate, std::move(voices),
-      std::move(languages_enabled_in_pref), highlight_granularity,
-      line_focus_enabled_mode, true);
-
-  EXPECT_EQ(std::to_underlying(line_spacing), controller().LineSpacing());
-  EXPECT_EQ(std::to_underlying(letter_spacing), controller().LetterSpacing());
-  EXPECT_EQ(font_name, controller().FontName());
-  EXPECT_EQ(font_size, controller().FontSize());
-  EXPECT_EQ(links_enabled, controller().LinksEnabled());
-  EXPECT_EQ(color_value, controller().ColorTheme());
-  EXPECT_EQ(speech_rate, read_aloud_model().speech_rate());
-  EXPECT_EQ(voice_value, controller().GetStoredVoice());
-  EXPECT_EQ(1u, controller().GetLanguagesEnabledInPref().size());
-  EXPECT_EQ(language_value, controller().GetLanguagesEnabledInPref()[0]);
-  EXPECT_EQ(highlight_granularity_value,
-            read_aloud_model().highlight_granularity());
-  EXPECT_EQ(static_cast<int>(read_anything::mojom::LineFocus::kDefaultValue),
-            controller().LastNonDisabledLineFocus());
-  EXPECT_FALSE(controller().IsLineFocusOn());
 }
 
 TEST_F(ReadAnythingAppControllerTest, RootIdIsSnapshotRootId) {
@@ -1576,7 +1431,6 @@ TEST_F(ReadAnythingAppControllerTest,
 TEST_F(ReadAnythingAppControllerTest,
        GetHtmlTag_DivWithHeadingAndAriaLevelReturnsH) {
   std::string h3 = "h3";
-  std::string div = "div";
   ui::AXNodeData node1;
   node1.id = 2;
 
@@ -2787,6 +2641,75 @@ TEST_F(ReadAnythingAppControllerTest,
   Mock::VerifyAndClearExpectations(distiller_);
 }
 
+TEST_F(ReadAnythingAppControllerTest,
+       OnSelectionChange_SameSelectionInFlightIsNotResent) {
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+
+  EXPECT_CALL(page_handler_,
+              OnSelectionChange(tree_id_, 2, 0, 3, 1, testing::_))
+      .Times(1);
+  controller().OnSelectionChange(2, 0, 3, 1);
+  controller().OnSelectionChange(2, 0, 3, 1);
+
+  // The main page reports one selection change for the request, so only one
+  // selection is unprocessed.
+  EXPECT_EQ(1, model().unprocessed_selections_from_reading_mode());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnSelectionChange_SameSelectionResentAfterUserSelection) {
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+
+  EXPECT_CALL(page_handler_,
+              OnSelectionChange(tree_id_, 2, 0, 3, 1, testing::_))
+      .Times(2);
+  controller().OnSelectionChange(2, 0, 3, 1);
+  // A user selection on the main page supersedes the request.
+  SetMainPageSelection(2, 0, 3, 2, ax::mojom::EventFrom::kUser);
+  ASSERT_EQ(0, model().unprocessed_selections_from_reading_mode());
+
+  controller().OnSelectionChange(2, 0, 3, 1);
+
+  EXPECT_EQ(1, model().unprocessed_selections_from_reading_mode());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnSelectionChange_SameSelectionResentAfterCollapse) {
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+  SetMainPageSelection(2, 0, 3, 2);
+
+  EXPECT_CALL(page_handler_,
+              OnSelectionChange(tree_id_, 2, 0, 3, 1, testing::_))
+      .Times(2);
+  EXPECT_CALL(page_handler_, OnCollapseSelection).Times(1);
+  controller().OnSelectionChange(2, 0, 3, 1);
+  controller().OnCollapseSelection();
+  controller().OnSelectionChange(2, 0, 3, 1);
+
+  EXPECT_EQ(3, model().unprocessed_selections_from_reading_mode());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnSelectionChange_SameSelectionResentAfterRejected) {
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+
+  EXPECT_CALL(page_handler_,
+              OnSelectionChange(tree_id_, 2, 0, 3, 1, testing::_))
+      .WillOnce(base::test::RunOnceCallback<5>(false))
+      .WillOnce(base::test::RunOnceCallback<5>(true));
+  controller().OnSelectionChange(2, 0, 3, 1);
+  FlushPageHandlerReplies();
+  ASSERT_EQ(0, model().unprocessed_selections_from_reading_mode());
+
+  controller().OnSelectionChange(2, 0, 3, 1);
+
+  EXPECT_EQ(1, model().unprocessed_selections_from_reading_mode());
+}
+
 TEST_F(ReadAnythingAppControllerTest, OnSelectionChange_ThenPostProcess) {
   ui::AXNodeData node1 = test::TextNode(/* id= */ 2);
   ui::AXNodeData node2 = test::TextNode(/* id= */ 3);
@@ -3014,6 +2937,18 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnTranslationRequested();
 }
 
+TEST_F(ReadAnythingAppControllerTest, OnSendFeedback_ForwardsToPageHandler) {
+  EnableReadAnythingSendFeedback();
+  EXPECT_CALL(page_handler_, OnSendFeedback()).Times(1);
+  controller().OnSendFeedback();
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnSendFeedback_DoesNotForwardWhenFlagDisabled) {
+  EXPECT_CALL(page_handler_, OnSendFeedback()).Times(0);
+  controller().OnSendFeedback();
+}
+
 TEST_F(ReadAnythingAppControllerTest, IsContentTranslated_DefaultsToFalse) {
   EXPECT_FALSE(controller().IsContentTranslated());
 }
@@ -3028,23 +2963,30 @@ TEST_F(ReadAnythingAppControllerTest,
   EXPECT_FALSE(controller().IsContentTranslated());
 }
 
-TEST_F(ReadAnythingAppControllerTest, IsAwaitingTranslation_DefaultsToFalse) {
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+TEST_F(ReadAnythingAppControllerTest, TranslationState_DefaultsToNone) {
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
+  EXPECT_EQ(static_cast<int>(ReadAnythingAppModel::TranslationState::kNone),
+            controller().GetTranslationState());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_PdfTranslation_AwaitsUntilTranslated) {
   base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  EXPECT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   // A report that the tab isn't translated (yet) doesn't stop awaiting.
   controller().OnTranslationStateChanged(/*is_translated=*/false);
-  EXPECT_TRUE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   controller().OnTranslationStateChanged(/*is_translated=*/true);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3052,8 +2994,10 @@ TEST_F(ReadAnythingAppControllerTest,
   base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
   controller().OnTranslationStateChanged(/*is_translated=*/true);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3061,47 +3005,64 @@ TEST_F(ReadAnythingAppControllerTest,
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndDisableFeature(translate::kEnableTranslatePdf);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_OtherTrigger_DoesNotAwait) {
   base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kReadAnythingContextMenu);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kReadAnythingContextMenu,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest, OnReadingModeHidden_StopsAwaiting) {
   base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  ASSERT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   EXPECT_CALL(page_handler_, AckReadingModeHidden());
-  controller().OnReadingModeHidden(/*tab_active=*/true);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeHidden_TabSwitched_KeepsAwaiting) {
   base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  ASSERT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   EXPECT_CALL(page_handler_, AckReadingModeHidden());
-  controller().OnReadingModeHidden(/*tab_active=*/false);
-  EXPECT_TRUE(controller().IsAwaitingTranslation());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/false,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   // Returning to the tab keeps awaiting the pending translation.
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kTabSwitch);
-  EXPECT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kTabSwitch,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   controller().OnTranslationStateChanged(/*is_translated=*/true);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3112,13 +3073,16 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
                                        kFirstPage, /*is_pdf=*/true);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  ASSERT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   // Navigating to another page cancels the pending translation.
   controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
                                        kSecondPage, /*is_pdf=*/false);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3128,18 +3092,22 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(), kPage,
                                        /*is_pdf=*/true);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  ASSERT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   // The PDF's tree can change without the page changing.
   controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(), kPage,
                                        /*is_pdf=*/true);
-  EXPECT_TRUE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   // An unknown tree doesn't mean that the page changed.
   controller().OnActiveAXTreeIDChanged(ui::AXTreeIDUnknown(),
                                        ukm::kInvalidSourceId, /*is_pdf=*/false);
-  EXPECT_TRUE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3151,27 +3119,210 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnActiveAXTreeIDChanged(first_tree, kFirstPage,
                                        /*is_pdf=*/true);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  ASSERT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   // On a navigation, the previous page's tree can be destroyed before the new
   // page's tree becomes active. The page change is still detected.
   controller().OnAXTreeDestroyed(first_tree);
   controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
                                        kSecondPage, /*is_pdf=*/false);
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest, OnTranslationFailed_StopsAwaiting) {
   base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation);
-  ASSERT_TRUE(controller().IsAwaitingTranslation());
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
 
   controller().OnTranslationFailed();
-  EXPECT_FALSE(controller().IsAwaitingTranslation());
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
   // The content is still not translated.
   EXPECT_FALSE(model().is_content_translated());
+}
+
+TEST_F(ReadAnythingAppControllerTest, OnTranslationFailed_SetsFailed) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  FailAwaitedTranslation();
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
+
+  // Other translation state changes keep showing the failure.
+  controller().OnTranslationStateChanged(/*is_translated=*/false);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnTranslationFailed_NotAwaiting_DoesNotSetFailed) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  // Reading mode wasn't opened for the translation, so the untranslated content
+  // is still shown.
+  controller().OnTranslationFailed();
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnTranslationFailed_AfterReadingModeClosed_DoesNotSetFailed) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+
+  controller().OnTranslationFailed();
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest, TranslationFailed_ClearedWhenTranslated) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  FailAwaitedTranslation();
+
+  controller().OnTranslationStateChanged(/*is_translated=*/true);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       TranslationFailed_ClearedByNewTranslationRequest) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  FailAwaitedTranslation();
+
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest, TranslationFailed_KeptOnTabSwitch) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  FailAwaitedTranslation();
+
+  // Switching tabs only hides reading mode.
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/false,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kTabSwitch,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       TranslationFailed_ClearedWhenReadingModeClosed) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  FailAwaitedTranslation();
+
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       TranslationFailed_ClearedBySelectionOnPage) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  // PDFs are distilled with Screen2x.
+  model().set_next_distillation_method(
+      ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+  // Only node 2 is distilled, so a selection that ends in node 3 is outside the
+  // distilled content.
+  OnAXTreeDistilled(tree_id_, {2});
+  FailAwaitedTranslation();
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
+
+  // A selection on the page replaces the translation failure message with the
+  // selected content.
+  SelectTextOnPage();
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       TranslationFailed_KeptBySelectionFromReadingMode) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  // PDFs are distilled with Screen2x.
+  model().set_next_distillation_method(
+      ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+  // Only node 2 is distilled, so a selection that ends in node 3 is outside the
+  // distilled content.
+  OnAXTreeDistilled(tree_id_, {2});
+  FailAwaitedTranslation();
+
+  // A selection made in reading mode is reflected on the page, but isn't a
+  // selection the user made on the page.
+  EXPECT_CALL(page_handler_, OnSelectionChange).Times(1);
+  controller().OnSelectionChange(2, 0, 3, 1);
+  FlushPageHandlerReplies();
+  SelectTextOnPage();
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       AwaitingTranslation_KeptBySelectionOnPage) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  // PDFs are distilled with Screen2x.
+  model().set_next_distillation_method(
+      ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  SendUpdateWithNodes(
+      {test::TextNode(/* id= */ 2), test::TextNode(/* id= */ 3)});
+  // Only node 2 is distilled, so a selection that ends in node 3 is outside the
+  // distilled content.
+  OnAXTreeDistilled(tree_id_, {2});
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  ASSERT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
+
+  // Only a failure is replaced by the selection. The selected content is still
+  // kept behind the loading screen until it's translated.
+  SelectTextOnPage();
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+            model().translation_state());
+}
+
+TEST_F(ReadAnythingAppControllerTest, TranslationFailed_ClearedOnNewPage) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  constexpr ukm::SourceId kFirstPage = 1;
+  constexpr ukm::SourceId kSecondPage = 2;
+  controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
+                                       kFirstPage, /*is_pdf=*/true);
+  FailAwaitedTranslation();
+
+  // A tree change within the same page keeps the failure.
+  controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
+                                       kFirstPage, /*is_pdf=*/true);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kFailed,
+            model().translation_state());
+
+  controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
+                                       kSecondPage, /*is_pdf=*/false);
+  EXPECT_EQ(ReadAnythingAppModel::TranslationState::kNone,
+            model().translation_state());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3221,7 +3372,6 @@ TEST_F(ReadAnythingAppControllerTest, TurnedHighlightOff_SavesHighlightState) {
 }
 
 TEST_F(ReadAnythingAppControllerTest, OnLineFocusChanged_SetsLineFocus) {
-  EnableLineFocus();
   auto line_focus = read_anything::mojom::LineFocus::kLineCursor;
   EXPECT_CALL(page_handler_, OnLineFocusChanged(line_focus, line_focus))
       .Times(1);
@@ -3235,7 +3385,6 @@ TEST_F(ReadAnythingAppControllerTest, OnLineFocusChanged_SetsLineFocus) {
 
 TEST_F(ReadAnythingAppControllerTest,
        OnLineFocusChanged_ToOff_SetsLineFocusOff) {
-  EnableLineFocus();
   auto line_focus_off = read_anything::mojom::LineFocus::kOff;
   auto line_focus = read_anything::mojom::LineFocus::kLineStatic;
   EXPECT_CALL(page_handler_, OnLineFocusChanged).Times(1);
@@ -3267,45 +3416,6 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().SetLanguageForTesting("");
   ASSERT_EQ(controller().GetLanguageCodeForSpeech(), "es");
   ASSERT_TRUE(model().requires_tree_lang());
-}
-
-TEST_F(ReadAnythingAppControllerTest, GetCurrentText_EmptyTree) {
-  // If InitAXPosition hasn't been called, GetCurrentText should return nothing.
-  EXPECT_THAT(GetCurrentTextSegments(), IsEmpty());
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       GetAccessibleBoundary_MaxLengthCutsOffSentence_ReturnsCorrectIndex) {
-  const std::u16string first_sentence = u"This is a normal sentence. ";
-  const std::u16string second_sentence = u"This is a second sentence.";
-
-  const std::u16string sentence = first_sentence + second_sentence;
-  size_t index =
-      controller().GetAccessibleBoundary(sentence, first_sentence.length() - 3);
-  EXPECT_TRUE(index < first_sentence.length());
-  EXPECT_EQ(sentence.substr(0, index), u"This is a normal ");
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       GetAccessibleBoundary_TextLongerThanMaxLength_ReturnsCorrectIndex) {
-  const std::u16string first_sentence = u"This is a normal sentence. ";
-  const std::u16string second_sentence = u"This is a second sentence.";
-
-  const std::u16string sentence = first_sentence + second_sentence;
-  size_t index = controller().GetAccessibleBoundary(
-      sentence, first_sentence.length() + second_sentence.length() - 5);
-  EXPECT_EQ(index, first_sentence.length());
-  EXPECT_EQ(sentence.substr(0, index), first_sentence);
-}
-
-TEST_F(
-    ReadAnythingAppControllerTest,
-    GetAccessibleBoundary_MaxLengthCutsOffSentence_OnlyOneSentence_ReturnsCorrectIndex) {
-  const std::u16string sentence = u"Hello, this is a normal sentence.";
-
-  size_t index = controller().GetAccessibleBoundary(sentence, 12);
-  EXPECT_TRUE(index < sentence.length());
-  EXPECT_EQ(sentence.substr(0, index), u"Hello, ");
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -3504,7 +3614,6 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnActiveAXTreeIDChanged_StartsNewLineFocusSessionIfLineFocusOn) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   model().set_line_focus_enabled(true);
   StartLineFocusSession();
@@ -3551,7 +3660,6 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnActiveAXTreeIDChanged_DoesNotStartLineFocusSessionIfLineFocusOff) {
-  EnableLineFocus();
   model().set_line_focus_enabled(false);
 
   auto const new_id = ui::AXTreeID::CreateNewAXTreeID();
@@ -3561,20 +3669,7 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
-       OnActiveAXTreeIDChanged_DoesNotStartLineFocusSessionWithoutFlag) {
-  DisableLineFocus();
-  model().set_line_focus_enabled(true);
-  StartLineFocusSession();
-
-  auto const new_id = ui::AXTreeID::CreateNewAXTreeID();
-  controller().OnActiveAXTreeIDChanged(new_id, ukm::kInvalidSourceId, false);
-
-  EXPECT_FALSE(model().line_focus_session_start_time().has_value());
-}
-
-TEST_F(ReadAnythingAppControllerTest,
        OnActiveAXTreeIDChanged_DoesNotStartLineFocusSessionIfHidden) {
-  EnableLineFocus();
   model().set_line_focus_enabled(true);
   model().set_active_presentation_state(
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
@@ -3587,7 +3682,6 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnActiveAXTreeIDChanged_DoesNotStartLineFocusSessionIfWillHide) {
-  EnableLineFocus();
   model().set_line_focus_enabled(true);
   model().set_will_hide(true);
 
@@ -3599,7 +3693,6 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnActiveAXTreeIDChanged_NoPreviousTree_DoesNotStartLineFocusSession) {
-  EnableLineFocus();
   model().set_line_focus_enabled(true);
   model().SetRootTreeId(ui::AXTreeIDUnknown());
 
@@ -3732,9 +3825,45 @@ TEST_F(ReadAnythingAppControllerTest, Distill_SetsDistillationInProgress) {
 TEST_F(ReadAnythingAppControllerTest,
        ReadingModeHidden_UpdateProcessingPaused) {
   // Hide reading mode
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_TRUE(controller().IsUpdateProcessingPaused());
+}
+
+TEST_F(ReadAnythingAppControllerScreen2xTest,
+       OnReadingModeShown_PdfTranslation_AwaitsBeforeProcessingUpdates) {
+  base::test::ScopedFeatureList feature_list(translate::kEnableTranslatePdf);
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+
+  // An update that needs distilling is queued while Reading Mode is hidden.
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  update.root_id = 1;
+  ui::AXNodeData root;
+  root.id = 1;
+  root.child_ids = {2, 3, 4, 5};
+  ui::AXNodeData new_node = test::TextNode(/*id=*/5, u"Loaded text");
+  update.nodes = {std::move(root), std::move(new_node)};
+  ui::AXEvent load_complete;
+  load_complete.event_type = ax::mojom::Event::kLoadComplete;
+  controller().AccessibilityEventReceived(tree_id_, {std::move(update)},
+                                          {load_complete});
+  ASSERT_FALSE(model().pending_updates_for_testing().empty());
+
+  // Opening Reading Mode for a PDF translation awaits the translation before
+  // processing the queued update, so its content isn't drawn untranslated.
+  EXPECT_CALL(*distiller_, Distill).WillOnce([&]() {
+    EXPECT_EQ(ReadAnythingAppModel::TranslationState::kAwaiting,
+              model().translation_state());
+  });
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kPdfTranslation,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  Mock::VerifyAndClearExpectations(distiller_);
+  EXPECT_TRUE(model().pending_updates_for_testing().empty());
 }
 
 TEST_F(ReadAnythingAppControllerScreen2xTest,
@@ -3742,7 +3871,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
   // Set to Immersive.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_FALSE(controller().IsUpdateProcessingPaused());
 
@@ -3764,9 +3893,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
        SidePanelWithGoodDistillation_DoesNotPauseUpdateProcessing) {
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
-  // Set to Side Panel.
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  // Reading Mode is in the side panel (see SetUp()).
   EXPECT_FALSE(controller().IsUpdateProcessingPaused());
 
   // Distillation succeeded
@@ -3788,7 +3915,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
   // Set to Immersive
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_FALSE(controller().IsUpdateProcessingPaused());
 
@@ -3813,7 +3940,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
   // Set to Immersive.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
 
   // Simulate a successful distillation.
@@ -3842,7 +3969,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
                       kDistillationInProgress))
       .Times(1);
   ExpectDistill(1);
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   Mock::VerifyAndClearExpectations(distiller_);
 }
@@ -3852,7 +3979,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
   // Set to Immersive.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
 
   // Simulate a successful distillation.
@@ -3898,7 +4025,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
   // 1. Start in immersive overlay with a good distillation.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -3910,7 +4037,9 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   ASSERT_TRUE(controller().IsUpdateProcessingPaused());
 
   // 2. Close immersive view (switch to kInactive layout).
-  controller().OnGetPresentationState(
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   ASSERT_TRUE(controller().IsUpdateProcessingPaused());
 
@@ -3936,7 +4065,8 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   EXPECT_TRUE(model().has_pending_selection());
 
   // 4. Reopen immersive view. It should unpause to process the pending updates.
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
 
   // 5. Verify pending selection is cleared and update processing pauses again.
@@ -3950,7 +4080,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
   // 1. Start in immersive overlay with a good distillation.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -3967,7 +4097,9 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   EXPECT_EQ(model().unprocessed_selections_from_reading_mode(), 1);
 
   // 3. Close immersive view.
-  controller().OnGetPresentationState(
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   // 4. Send a user-initiated main panel selection change event.
@@ -3992,7 +4124,8 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   controller().AccessibilityEventReceived(tree_id_, {update}, events);
 
   // 5. Reopen immersive view.
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
 
   // 6. Verify that selections_from_reading_mode_ was reset to 0 by the user
@@ -4006,7 +4139,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   Mock::VerifyAndClearExpectations(&page_handler_);
 
   // 1. Set up a PDF in immersive overlay with a completed distillation.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -4031,7 +4164,14 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   // 2. Simulate a stale reading-mode selection count before closing IRM.
   model().increment_selections_from_reading_mode();
   ASSERT_EQ(model().unprocessed_selections_from_reading_mode(), 1);
-  controller().OnGetPresentationState(
+  // Closing it before the distillation status delay ends logs the status.
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  EXPECT_CALL(
+      page_handler_,
+      OnDistillationStatus(read_anything::mojom::DistillationStatus::kSuccess,
+                           testing::_));
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   ASSERT_TRUE(controller().IsUpdateProcessingPaused());
 
@@ -4055,7 +4195,8 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   EXPECT_TRUE(model().has_pending_selection());
 
   // 5. Reopen immersive view and verify the selection is processed.
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_FALSE(model().has_pending_selection());
   EXPECT_EQ(model().unprocessed_selections_from_reading_mode(), 0);
@@ -4069,7 +4210,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
        ImmersiveMode_PdfPendingSelection_SurvivesNonActiveTreeUpdate) {
   // Set up a PDF in immersive overlay with a completed distillation, then
   // close it.
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
                                        /*is_pdf=*/true);
@@ -4079,7 +4220,8 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   OnAXTreeDistilled(tree_id_, {2, 3});
   task_environment_.FastForwardBy(base::Milliseconds(500));
   page_handler_.FlushForTesting();
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   ASSERT_TRUE(controller().IsUpdateProcessingPaused());
 
@@ -4107,7 +4249,8 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   EXPECT_TRUE(model().has_pending_selection());
 
   // Reopen immersive view and verify the selection is processed.
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_FALSE(model().has_pending_selection());
   EXPECT_EQ(controller().StartNodeId(), 2);
@@ -4122,7 +4265,7 @@ TEST_F(
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
 
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -4194,7 +4337,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
   page_handler_.FlushForTesting();
   Mock::VerifyAndClearExpectations(&page_handler_);
 
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -4241,7 +4384,7 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnAXTreeDistilled_PdfDebouncerRunning_DoesNotSetDistillationState) {
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -4264,7 +4407,7 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnPdfDebounceFinished_UpdatesDistillationState) {
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_CALL(page_handler_,
               OnDistillationStateChanged(
@@ -4298,8 +4441,6 @@ TEST_F(ReadAnythingAppControllerTest,
 TEST_F(
     ReadAnythingAppControllerTest,
     OnAXTreeDistilled_PdfDebouncerRunning_DefersDisplayNodeComputationUntilDebounceFinishes) {
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   SendUpdateWithNodes({test::TextNode(/*id=*/2, u"First page."),
                        test::TextNode(/*id=*/3, u"Second page.")});
 
@@ -4372,7 +4513,8 @@ TEST_F(ReadAnythingAppControllerTest,
 TEST_F(ReadAnythingAppControllerTest,
        OnActiveAXTreeIDChanged_StartsDebouncerIfHidden) {
   // Start in inactive state (hidden).
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_TRUE(IsControllerHidden());
   EXPECT_CALL(page_handler_,
@@ -4397,9 +4539,7 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnPdfDebounceFinished_DoesNotDrawOrUpdateStateIfHidden) {
-  // Start in immersive overlay (not hidden).
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
+  // Reading Mode is shown (see SetUp()).
   EXPECT_FALSE(IsControllerHidden());
 
   static constexpr ui::AXNodeID kId = 4;
@@ -4420,7 +4560,14 @@ TEST_F(ReadAnythingAppControllerTest,
   Mock::VerifyAndClearExpectations(&page_handler_);
 
   // Deactivate (hide) the controller.
-  controller().OnGetPresentationState(
+  // Closing it while distilling logs the distillation status.
+  EXPECT_CALL(page_handler_, AckReadingModeHidden());
+  EXPECT_CALL(
+      page_handler_,
+      OnDistillationStatus(
+          read_anything::mojom::DistillationStatus::kStillRunning, testing::_));
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_TRUE(IsControllerHidden());
 
@@ -4450,1293 +4597,6 @@ TEST_F(ReadAnythingAppControllerTest,
             read_anything::mojom::ReadAnythingDistillationState::kNotAttempted);
 }
 
-class ReadAnythingAppControllerV8SegmentationTest
-    : public ReadAnythingAppControllerTest {
- public:
-  void SetUp() override {
-    scoped_feature_list_.Reset();
-    scoped_feature_list_.InitWithFeatures(
-        {features::kReadAnythingReadAloudPhraseHighlighting}, {});
-    ReadAnythingAppControllerTest::SetUp();
-  }
-};
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       OnPdfDebounceFinished_DrawsSelection) {
-  page_handler_.FlushForTesting();
-  Mock::VerifyAndClearExpectations(&page_handler_);
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
-  EXPECT_CALL(page_handler_,
-              OnDistillationStateChanged(
-                  read_anything::mojom::ReadAnythingDistillationState::
-                      kDistillationInProgress))
-      .Times(1);
-
-  ui::AXNodeData node1 = test::TextNode(/*id=*/2, u"Distilled text.");
-  ui::AXNodeData node2 = test::TextNode(/*id=*/3, u"Selected text.");
-  SendUpdateWithNodes({std::move(node1), std::move(node2)});
-
-  ui::AXTreeUpdate selection_update;
-  test::SetUpdateTreeID(&selection_update, tree_id_);
-  selection_update.has_tree_data = true;
-  selection_update.tree_data.sel_anchor_object_id = 3;
-  selection_update.tree_data.sel_focus_object_id = 3;
-  selection_update.tree_data.sel_anchor_offset = 0;
-  selection_update.tree_data.sel_focus_offset = 8;
-  AccessibilityEventReceived({std::move(selection_update)});
-
-  // Start the PDF debouncer and distill while the debouncer is running.
-  controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
-                                       /*is_pdf=*/true);
-  page_handler_.FlushForTesting();
-  Mock::VerifyAndClearExpectations(&page_handler_);
-
-  OnAXTreeDistilled(tree_id_, {2});
-
-  // Initialize speech tree after OnAXTreeDistilled so we can verify that
-  // OnPdfDebounceFinished calls DrawSelection(), which resets read aloud state
-  // when selection is outside distilled content.
-  controller().InitAXPositionWithNode(3);
-  ASSERT_TRUE(controller().IsSpeechTreeInitialized());
-
-  EXPECT_CALL(page_handler_,
-              OnDistillationStateChanged(
-                  read_anything::mojom::ReadAnythingDistillationState::
-                      kDistillationWithContent))
-      .Times(1);
-  task_environment_.FastForwardBy(base::Milliseconds(500));
-  page_handler_.FlushForTesting();
-
-  EXPECT_FALSE(controller().IsSpeechTreeInitialized());
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       ReadAloudStateResetsOnNewPageNavigation) {
-  // Create two distinct "web pages" as AXTreeUpdate objects.
-  const std::u16string first_page_sentence = u"Hello world.";
-  auto const first_page_tree_id = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeUpdate first_page_update;
-  test::SetUpdateTreeID(&first_page_update, first_page_tree_id);
-  ui::AXNodeData first_page_node = test::TextNode(kId1, first_page_sentence);
-  first_page_update.root_id = first_page_node.id;
-  first_page_update.nodes = {std::move(first_page_node)};
-
-  const std::u16string second_page_sentence = u"This is the second page.";
-  auto const second_page_tree_id = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeUpdate second_page_update;
-  test::SetUpdateTreeID(&second_page_update, second_page_tree_id);
-  ui::AXNodeData second_page_node = test::TextNode(kId1, second_page_sentence);
-  second_page_update.root_id = second_page_node.id;
-  second_page_update.nodes = {std::move(second_page_node)};
-
-  // Simulate loading Page 1 and initializing Read Aloud.
-
-  AccessibilityEventReceived({std::move(first_page_update)});
-  controller().OnActiveAXTreeIDChanged(first_page_tree_id,
-                                       ukm::kInvalidSourceId, false);
-  OnAXTreeDistilled(first_page_tree_id, {kId1});
-  controller().InitAXPositionWithNode(kId1);
-
-  ASSERT_TRUE(controller().IsSpeechTreeInitialized());
-  ASSERT_EQ(controller().GetCurrentTextContent(), first_page_sentence);
-
-  // Simulate navigating to Page 2.
-
-  AccessibilityEventReceived({std::move(second_page_update)});
-  controller().OnActiveAXTreeIDChanged(second_page_tree_id,
-                                       ukm::kInvalidSourceId, false);
-  OnAXTreeDistilled(second_page_tree_id, {kId1});
-
-  // Verify model state has been reset.
-  ASSERT_FALSE(controller().IsSpeechTreeInitialized());
-  ASSERT_EQ(controller().GetCurrentTextContent(), u"");
-
-  // Simulate the UI re-initializing speech for Page 2.
-
-  controller().InitAXPositionWithNode(kId1);
-
-  ASSERT_TRUE(controller().IsSpeechTreeInitialized());
-  ASSERT_EQ(controller().GetCurrentTextContent(), second_page_sentence);
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SuperscriptIncludedWhenEntireNodeAndMoreTextAfterScript) {
-  // Simulate breaking up the brackets across a link.
-  std::u16string sentence1 = u"And I am almost there.";
-  std::u16string sentence2 = u"[";
-  std::u16string sentence3 = u"2";
-  std::u16string sentence4 = u"]";
-  std::u16string sentence5 = u"People gon' come here from everywhere.";
-  ui::AXTreeUpdate update;
-  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
-  test::SetUpdateTreeID(&update, id_1);
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::SuperscriptNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::SuperscriptNode(kId3, sentence3);
-  ui::AXNodeData static_text4 = test::SuperscriptNode(kId4, sentence4);
-
-  ui::AXNodeData superscript;
-  static constexpr ui::AXNodeID kSuperscriptId = 13;
-  superscript.id = kSuperscriptId;
-  superscript.role = ax::mojom::Role::kSuperscript;
-  superscript.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag, "<p>");
-  superscript.child_ids = {kId2, kId3, kId4};
-
-  ui::AXNodeData static_text5 = test::TextNode(kId5, sentence5);
-
-  ui::AXNodeData root;
-  static constexpr ui::AXNodeID kRootId = 10;
-  root.id = kRootId;
-  root.child_ids = {kId1, kSuperscriptId, kId5};
-  update.root_id = kRootId;
-
-  update.nodes = {std::move(root),         std::move(static_text1),
-                  std::move(superscript),  std::move(static_text2),
-                  std::move(static_text3), std::move(static_text4),
-                  std::move(static_text5)};
-  controller().OnActiveAXTreeIDChanged(id_1, ukm::kInvalidSourceId, false);
-  AccessibilityEventReceived({std::move(update)});
-  OnAXTreeDistilled(id_1,
-                    {kRootId, kId1, kSuperscriptId, kId2, kId3, kId4, kId5});
-  controller().InitAXPositionWithNode(kId1);
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1, kId2, kId3, kId4},
-                             {sentence1, sentence2, sentence3, sentence4});
-
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId5}, {sentence5});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SuperscriptIncludedWhenEntireNode) {
-  // Simulate breaking up the brackets across a link.
-  std::u16string sentence1 = u"And I am almost there.";
-  std::u16string sentence2 = u"[";
-  std::u16string sentence3 = u"2";
-  std::u16string sentence4 = u"]";
-  ui::AXTreeUpdate update;
-  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
-  test::SetUpdateTreeID(&update, id_1);
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::SuperscriptNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::SuperscriptNode(kId3, sentence3);
-  ui::AXNodeData static_text4 = test::SuperscriptNode(kId4, sentence4);
-
-  ui::AXNodeData superscript;
-  static constexpr ui::AXNodeID kSuperscriptId = 13;
-  superscript.id = kSuperscriptId;
-  superscript.role = ax::mojom::Role::kSuperscript;
-  superscript.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag, "<p>");
-  superscript.child_ids = {kId2, kId3, kId4};
-
-  ui::AXNodeData root;
-  static constexpr ui::AXNodeID kRootId = 10;
-  root.id = kRootId;
-  root.child_ids = {kId1, kSuperscriptId};
-  update.root_id = kRootId;
-
-  update.nodes = {std::move(root),         std::move(static_text1),
-                  std::move(superscript),  std::move(static_text2),
-                  std::move(static_text3), std::move(static_text4)};
-  controller().OnActiveAXTreeIDChanged(id_1, ukm::kInvalidSourceId, false);
-  AccessibilityEventReceived({std::move(update)});
-  OnAXTreeDistilled(id_1, {kRootId, kId1, kSuperscriptId, kId2, kId3, kId4});
-  controller().InitAXPositionWithNode(kId1);
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  // The first sentence and its superscript are returned as one segment.
-  ExpectNodesMapToEntireText(next_segments, {kId1, kId2, kId3, kId4},
-                             {sentence1, sentence2, sentence3, sentence4});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SuperscriptWithBracketsCombinedWithCurrentSegment) {
-  std::u16string sentence1 = u"And I am almost there.";
-  std::u16string sentence2 = u"[2]";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::SuperscriptNode(kId2, sentence2);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1, kId2},
-                             {sentence1, sentence2});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SuperscriptCombinedWithCurrentSegment) {
-  std::u16string sentence1 = u"And I am almost there.";
-  std::u16string sentence2 = u"2";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::SuperscriptNode(kId2, sentence2);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1, kId2},
-                             {sentence1, sentence2});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_IncludesListMarkers) {
-  // Simulate breaking up the brackets across a link.
-  std::string marker_html_tag = "::marker";
-  std::u16string bullet1 = u"1.";
-  std::u16string sentence1 = u"Realize numbers are ignored in Read Aloud. ";
-  std::u16string bullet2 = u"2.";
-  std::u16string sentence2 = u"Fix it.";
-  ui::AXTreeUpdate update;
-  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
-  test::SetUpdateTreeID(&update, id_1);
-
-  ui::AXNodeData list_marker1;
-  static constexpr ui::AXNodeID kListMarkerId1 = 102;
-  list_marker1.id = kListMarkerId1;
-  list_marker1.role = ax::mojom::Role::kListMarker;
-  list_marker1.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag,
-                                  marker_html_tag);
-  list_marker1.SetName(bullet1);
-  list_marker1.SetNameFrom(ax::mojom::NameFrom::kContents);
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-
-  ui::AXNodeData list_marker2;
-  static constexpr ui::AXNodeID kListMarkerId2 = 104;
-  list_marker2.id = kListMarkerId2;
-  list_marker2.role = ax::mojom::Role::kListMarker;
-  list_marker2.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag,
-                                  marker_html_tag);
-  list_marker2.SetName(bullet2);
-  list_marker2.SetNameFrom(ax::mojom::NameFrom::kContents);
-
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-
-  ui::AXNodeData root;
-  static constexpr ui::AXNodeID kRootId = 10;
-  root.id = kRootId;
-  root.child_ids = {kListMarkerId1, kId1, kListMarkerId2, kId2};
-  update.root_id = kRootId;
-
-  update.nodes = {std::move(root), std::move(list_marker1),
-                  std::move(static_text1), std::move(list_marker2),
-                  std::move(static_text2)};
-  controller().OnActiveAXTreeIDChanged(id_1, ukm::kInvalidSourceId, false);
-  AccessibilityEventReceived({std::move(update)});
-  OnAXTreeDistilled(id_1,
-                    {kRootId, kListMarkerId1, kId1, kListMarkerId2, kId2});
-  controller().InitAXPositionWithNode(kListMarkerId1);
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  // The first segment was returned correctly.
-  ExpectNodesMapToEntireText(next_segments, {kListMarkerId1}, {bullet1});
-
-  // Move to the next segment.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Move to the next segment.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kListMarkerId2}, {bullet2});
-
-  // Move to the next segment.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SentenceSplitAcrossParagraphsWithoutParagraphRoles) {
-  std::u16string header_text = u"Header Text\n";
-  std::u16string paragraph_text1 = u"Paragraph one.\n";
-  std::u16string paragraph_text2 = u"Paragraph two.";
-
-  static constexpr ui::AXNodeID kHeaderId = 2;
-  static constexpr ui::AXNodeID kParagraphId1 = 3;
-  static constexpr ui::AXNodeID kParagraphId2 = 4;
-  ui::AXNodeData header_node = test::TextNode(kHeaderId, header_text);
-  ui::AXNodeData paragraph_node1 =
-      test::TextNode(kParagraphId1, paragraph_text1);
-  ui::AXNodeData paragraph_node2 =
-      test::TextNode(kParagraphId2, paragraph_text2);
-
-  SendUpdateAndDistillNodes({std::move(header_node), std::move(paragraph_node1),
-                             std::move(paragraph_node2)});
-
-  // The header is returned alone.
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kHeaderId}, {header_text});
-
-  // Paragraph 1 is returned alone.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kParagraphId1}, {paragraph_text1});
-
-  // Paragraph 2 is returned alone.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kParagraphId2}, {paragraph_text2});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentTextSegments_ReturnsExpectedText) {
-  // TODO(crbug.com/40927698): Investigate if we can improve in scenarios when
-  // there's not a space between sentences.
-  std::u16string sentence1 = u"This is a sentence. ";
-  std::u16string sentence2 = u"This is another sentence. ";
-  std::u16string sentence3 = u"And this is yet another sentence. ";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-  std::set<ui::AXNodeID> node_ids = {kId1, kId2, kId3};
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Move to the next node
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Move to the last node
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Attempt to move to another node.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(
-    ReadAnythingAppControllerV8SegmentationTest,
-    MoveToPreviousGranularityAndGetText_WhenFirstInitialized_StillReturnsFirstGranularity) {
-  std::u16string sentence1 = u"This is a sentence. ";
-  std::u16string sentence2 = u"This is another sentence. ";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2)});
-
-  // If we haven't called moveToNextGranularity,
-  GetCurrentTextSegments();
-  // should still return the first granularity.
-  std::vector<ReadAloudTextSegment> previous_segments =
-      MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_segments, {kId1}, {sentence1});
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SentenceSplitAcrossParagraphs) {
-  std::u16string header_text = u"Header Text";
-  std::u16string paragraph_text1 = u"Paragraph one.";
-  std::u16string paragraph_text2 = u"Paragraph two.";
-  ui::AXTreeUpdate update;
-  test::SetUpdateTreeID(&update, tree_id_);
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, header_text);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, paragraph_text1);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, paragraph_text2);
-
-  ui::AXNodeData header_node;
-  static constexpr ui::AXNodeID kHeaderId = 5;
-  header_node.id = kHeaderId;
-  header_node.role = ax::mojom::Role::kHeader;
-  header_node.AddBoolAttribute(ax::mojom::BoolAttribute::kIsLineBreakingObject,
-                               true);
-  header_node.child_ids = {kId1};
-
-  ui::AXNodeData paragraph_node1;
-  static constexpr ui::AXNodeID kParagraphId1 = 6;
-  paragraph_node1.id = kParagraphId1;
-  paragraph_node1.role = ax::mojom::Role::kParagraph;
-  paragraph_node1.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag,
-                                     "<p>");
-  paragraph_node1.AddBoolAttribute(
-      ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
-  paragraph_node1.child_ids = {kId2};
-
-  ui::AXNodeData paragraph_node2;
-  static constexpr ui::AXNodeID kParagraphId2 = 7;
-  paragraph_node2.id = kParagraphId2;
-  paragraph_node2.role = ax::mojom::Role::kParagraph;
-  paragraph_node2.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag,
-                                     "<p>");
-  paragraph_node2.AddBoolAttribute(
-      ax::mojom::BoolAttribute::kIsLineBreakingObject, true);
-  paragraph_node2.child_ids = {kId3};
-
-  ui::AXNodeData root;
-  static constexpr ui::AXNodeID kRootId = 10;
-  root.id = kRootId;
-  root.role = ax::mojom::Role::kParagraph;
-  root.child_ids = {kHeaderId, kParagraphId1, kParagraphId2};
-  update.root_id = kRootId;
-
-  update.nodes = {std::move(root),         std::move(header_node),
-                  std::move(static_text1), std::move(paragraph_node1),
-                  std::move(static_text2), std::move(paragraph_node2),
-                  std::move(static_text3)};
-  AccessibilityEventReceived({std::move(update)});
-  OnAXTreeDistilled(tree_id_, {kRootId, kHeaderId, kId1, kParagraphId1, kId2,
-                               kParagraphId2, kId3});
-  controller().InitAXPositionWithNode(kId1);
-
-  // The header is returned alone.
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {header_text});
-
-  // Paragraph 1 is returned alone.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {paragraph_text1});
-
-  // Paragraph 2 is returned alone.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {paragraph_text2});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_AfterAXTreeRefresh) {
-  std::u16string sentence1 = u"This is a sentence. ";
-  std::u16string sentence2 = u"This is another sentence. ";
-  std::u16string sentence3 = u"And this is yet another sentence.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Simulate updating the page text.
-  std::u16string new_sentence_1 =
-      u"And so I read a book or maybe two or three. ";
-  std::u16string new_sentence_2 =
-      u"I will add a few new paitings to my gallery. ";
-  std::u16string new_sentence_3 =
-      u"I will play guitar and knit and cook and basically wonder when will my "
-      u"life begin.";
-  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeUpdate update2;
-  test::SetUpdateTreeID(&update2, id_1);
-  ui::AXNodeData root;
-  root.id = 1;
-
-  static constexpr ui::AXNodeID kNewId1 = 10;
-  static constexpr ui::AXNodeID kNewId2 = 12;
-  static constexpr ui::AXNodeID kNewId3 = 16;
-  ui::AXNodeData new_static_text1 = test::TextNode(kNewId1, new_sentence_1);
-  ui::AXNodeData new_static_text2 = test::TextNode(kNewId2, new_sentence_2);
-  ui::AXNodeData new_static_text3 = test::TextNode(kNewId3, new_sentence_3);
-
-  root.child_ids = {kNewId1, kNewId2, kNewId3};
-  update2.root_id = root.id;
-  update2.nodes = {std::move(root), std::move(new_static_text1),
-                   std::move(new_static_text2), std::move(new_static_text3)};
-  controller().OnActiveAXTreeIDChanged(id_1, ukm::kInvalidSourceId, false);
-  OnAXTreeDistilled(tree_id_, {});
-  AccessibilityEventReceived({std::move(update2)});
-  OnAXTreeDistilled(id_1, {kNewId1, kNewId2, kNewId3});
-  controller().InitAXPositionWithNode(kNewId1);
-
-  // The nodes from the new tree are used.
-  next_segments = GetCurrentTextSegments();
-  ExpectNodesMapToEntireText(next_segments, {kNewId1}, {new_sentence_1});
-
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kNewId2}, {new_sentence_2});
-
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kNewId3}, {new_sentence_3});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_AfterRestartReadAloud_StartsOver) {
-  std::u16string sentence1 = u"I've got the wind in my hair. ";
-  std::u16string sentence2 = u"And a gleam in my eyes. ";
-  std::u16string sentence3 = u"And an endless horizon. ";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  EXPECT_EQ(next_segments[0].id, kId1);
-
-  // Move to the next sentence.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId2);
-
-  // If we init without restarting we should just go to the next sentence.
-  controller().InitAXPositionWithNode(kId1);
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-
-  // After reset and before an init, the current text should be empty.
-  read_aloud_model().ResetReadAloudState();
-  std::vector<ReadAloudTextSegment> after_reset_segments =
-      GetCurrentTextSegments();
-  EXPECT_EQ(after_reset_segments.size(), 0u);
-
-  // After an init, we should get the first sentence again.
-  controller().InitAXPositionWithNode(kId1);
-  after_reset_segments = GetCurrentTextSegments();
-  EXPECT_EQ(after_reset_segments.size(), 1u);
-  EXPECT_EQ(after_reset_segments[0].id, kId1);
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_AfterResetGranularityIndex_StartsOver) {
-  std::u16string sentence1 = u"I've got the wind in my hair. ";
-  std::u16string sentence2 = u"And a gleam in my eyes. ";
-  std::u16string sentence3 = u"And an endless horizon. ";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  EXPECT_EQ(next_segments[0].id, kId1);
-
-  // Move to the next sentence.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId2);
-
-  // If we init without restarting we should just go to the next sentence.
-  controller().InitAXPositionWithNode(kId1);
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-
-  // After reset, we should get the first sentence again.
-  controller().ResetGranularityIndex();
-  std::vector<ReadAloudTextSegment> after_reset_segments =
-      GetCurrentTextSegments();
-  EXPECT_EQ(after_reset_segments.size(), 1u);
-  EXPECT_EQ(after_reset_segments[0].id, kId1);
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_MultipleSentencesInSameNode) {
-  std::u16string sentence1 = u"But from up here. The ";
-  std::u16string sentence2 = u"world ";
-  std::u16string sentence3 =
-      u"looks so small. And suddenly life seems so clear. And from up here. "
-      u"You coast past it all. The obstacles just disappear.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  // The first segment was returned correctly.
-  EXPECT_EQ(next_segments[0].id, kId1);
-  std::vector<ReadAloudTextSegment> expected_segments = {
-      ReadAloudTextSegment(kId1, 0, sentence1.find(u"The")),
-  };
-  ExpectCurrentSegments(expected_segments);
-
-  // The second segment was returned correctly, across 3 nodes.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments.size(), 3u);
-  EXPECT_EQ(next_segments[0].id, kId1);
-  expected_segments = {
-      ReadAloudTextSegment(kId1, sentence1.find(u"The"), sentence1.length()),
-      ReadAloudTextSegment(kId2, 0, sentence2.length()),
-      ReadAloudTextSegment(kId3, 0, sentence3.find(u"And")),
-  };
-  ExpectCurrentSegments(expected_segments);
-
-  // The next sentence "And suddenly life seems so clear" was returned
-  // correctly
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-  expected_segments = {
-      ReadAloudTextSegment(kId3, sentence3.find(u"And"),
-                           sentence3.find(u"And from")),
-  };
-  ExpectCurrentSegments(expected_segments);
-
-  // The next sentence "And from up here" was returned correctly
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-  expected_segments = {
-      ReadAloudTextSegment(kId3, sentence3.find(u"And from"),
-                           sentence3.find(u"You")),
-  };
-  ExpectCurrentSegments(expected_segments);
-
-  // The next sentence "You coast past it all" was returned correctly
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-  expected_segments = {
-      ReadAloudTextSegment(kId3, sentence3.find(u"You"),
-                           sentence3.find(u"The")),
-  };
-  ExpectCurrentSegments(expected_segments);
-
-  // The next sentence "The obstacles just disappear" was returned correctly
-  next_segments = MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-  expected_segments = {
-      ReadAloudTextSegment(kId3, sentence3.find(u"The"), sentence3.length()),
-  };
-  ExpectCurrentSegments(expected_segments);
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       DrawSelection_ResetsReadAloudState) {
-  ui::AXNodeData node1 = test::TextNode(/* id= */ 2, u"Not like you- ");
-  ui::AXNodeData node2 = test::TextNode(
-      /* id= */ 3, u" you lost your nerve, you lost the game.");
-  SendUpdateWithNodes({std::move(node1), std::move(node2)});
-
-  // Initialize read aloud state.
-  controller().InitAXPositionWithNode(2);
-  EXPECT_TRUE(controller().IsSpeechTreeInitialized());
-
-  // Create a selection from node 2-3. This will trigger DrawSelection.
-  ui::AXTreeUpdate update;
-  test::SetUpdateTreeID(&update, tree_id_);
-  update.has_tree_data = true;
-  update.tree_data.sel_anchor_object_id = 2;
-  update.tree_data.sel_focus_object_id = 3;
-  update.tree_data.sel_anchor_offset = 1;
-  update.tree_data.sel_focus_offset = 3;
-  update.tree_data.sel_is_backward = false;
-  AccessibilityEventReceived({std::move(update)});
-
-  // After a selection, the read aloud state should be reset.
-  EXPECT_FALSE(controller().IsSpeechTreeInitialized());
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       Draw_RecomputeDisplayNodes) {
-  ui::AXNodeData node;
-  node.id = 4;
-  controller().InitAXPositionWithNode(node.id);
-  EXPECT_TRUE(controller().IsSpeechTreeInitialized());
-
-  // This update changes the structure of the tree. When the controller
-  // receives it in AccessibilityEventReceived, it will re-distill the tree.
-  SendUpdateWithNodes({std::move(node)});
-  model().Reset({3, 4});
-  controller().Draw(/* recompute_display_nodes= */ true);
-
-  EXPECT_FALSE(controller().IsSpeechTreeInitialized());
-  EXPECT_TRUE(model().display_node_ids().contains(1));
-  EXPECT_FALSE(model().display_node_ids().contains(2));
-  EXPECT_TRUE(model().display_node_ids().contains(3));
-  EXPECT_TRUE(model().display_node_ids().contains(4));
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       InitAXPositionWithNode_PreprocessesTextForSpeech) {
-  // Text indices:             0123456789012345678901234567890
-  std::u16string sentence1 = u"Never feel heavy ";
-  std::u16string sentence2 = u"or earthbound, ";
-  std::u16string sentence3 = u"no worries or doubts interfere.";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  EXPECT_THAT(read_aloud_model().GetHighlightForCurrentSegmentIndex(1, false),
-              IsEmpty());
-
-  InitializeWithAndProcessNodes({std::move(static_text1),
-                                 std::move(static_text2),
-                                 std::move(static_text3)});
-
-  // After initializing, GetHighlightForCurrentSegmentIndex should return
-  // highlights, since this means text was preprocessed.
-  EXPECT_EQ(
-      read_aloud_model().GetHighlightForCurrentSegmentIndex(1, false).size(),
-      1u);
-  EXPECT_EQ(controller().GetCurrentTextContent(),
-            sentence1 + sentence2 + sentence3);
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       PreprocessNodes_DoesNotImpactCurrentNodes) {
-  std::u16string sentence1 = u"Life was a chore. ";
-  std::u16string sentence2 = u"So she set sail. ";
-  std::u16string sentence3 = u"Fifteen twenty-two, came straight to the UK.";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-  controller().PreprocessTextForSpeech();
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Move to the next node
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Move to the last node
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Move backwards
-  next_segments = MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Move to the last node again.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Attempt to move to another node.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       PreprocessNodes_CalledMultipleTimes_DoesNotImpactCurrentNodes) {
-  std::u16string sentence1 = u"Keep a grip and take a deep breath. ";
-  std::u16string sentence2 = u"And soon we'll know what's what. ";
-  std::u16string sentence3 =
-      u"Put on a show, rewards will flow, and we'll go from there. ";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-  controller().PreprocessTextForSpeech();
-  controller().PreprocessTextForSpeech();
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Preprocess is called again.
-  controller().PreprocessTextForSpeech();
-  controller().PreprocessTextForSpeech();
-
-  // But nothing changes with what's returned by GetCurrentText
-  next_segments = GetCurrentTextSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Move to the next node
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Move to the last node
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Preprocess is called again.
-  controller().PreprocessTextForSpeech();
-  controller().PreprocessTextForSpeech();
-
-  // And nothing has changed with the current text.
-  next_segments = GetCurrentTextSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Move backwards
-  next_segments = MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Preprocess is called again.
-  controller().PreprocessTextForSpeech();
-  controller().PreprocessTextForSpeech();
-
-  // And nothing has changed with the current text.
-  next_segments = GetCurrentTextSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Move to the last node again.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Attempt to move to another node.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetPreviousText_AfterAXTreeRefresh) {
-  std::u16string sentence1 = u"This is a sentence. ";
-  std::u16string sentence2 = u"This is another sentence. ";
-  std::u16string sentence3 = u"And this is yet another sentence.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Simulate updating the page text.
-  std::u16string new_sentence1 = u"Welcome to the show to the histo-remix. ";
-  std::u16string new_sentence2 =
-      u"Switching up the flow, as we add the prefix. ";
-  std::u16string new_sentence3 =
-      u"Everybody knows that we used to be six wives. ";
-  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeUpdate update2;
-  test::SetUpdateTreeID(&update2, id_1);
-  ui::AXNodeData root;
-  static constexpr ui::AXNodeID kRootId = 1;
-  root.id = kRootId;
-
-  static constexpr ui::AXNodeID kNewId1 = 10;
-  static constexpr ui::AXNodeID kNewId2 = 12;
-  static constexpr ui::AXNodeID kNewId3 = 16;
-  ui::AXNodeData new_static_text1 = test::TextNode(kNewId1, new_sentence1);
-  ui::AXNodeData new_static_text2 = test::TextNode(kNewId2, new_sentence2);
-  ui::AXNodeData new_static_text3 = test::TextNode(kNewId3, new_sentence3);
-
-  root.child_ids = {kNewId1, kNewId2, kNewId3};
-  update2.root_id = kRootId;
-  update2.nodes = {std::move(root), std::move(new_static_text1),
-                   std::move(new_static_text2), std::move(new_static_text3)};
-  controller().OnActiveAXTreeIDChanged(id_1, ukm::kInvalidSourceId, false);
-  OnAXTreeDistilled(tree_id_, {});
-  AccessibilityEventReceived({std::move(update2)});
-  OnAXTreeDistilled(id_1, {kNewId1, kNewId2, kNewId3});
-  controller().InitAXPositionWithNode(kNewId1);
-
-  // The nodes from the new tree are used.
-  // Move to the last node of the content.
-  controller().MovePositionToNextGranularity();
-  controller().MovePositionToNextGranularity();
-
-  std::vector<ReadAloudTextSegment> previous_segments =
-      MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_segments, {kNewId2}, {new_sentence2});
-
-  previous_segments = MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_segments, {kNewId1}, {new_sentence1});
-
-  // We're at the beginning of the content again, so the first sentence
-  // should be retrieved next.
-  previous_segments = MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_segments, {kNewId1}, {new_sentence1});
-
-  // After navigating previous text, navigating forwards should continue
-  // to work as expected.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kNewId2}, {new_sentence2});
-
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kNewId3}, {new_sentence3});
-
-  // Attempt to move to another node.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetPreviousText_ReturnsExpectedNodes) {
-  std::u16string sentence1 = u"See the line where the sky meets the sea? ";
-  std::u16string sentence2 = u"It calls me. ";
-  std::u16string sentence3 = u"And no one knows how far it goes.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  // Move to the last granularity of the content.
-  controller().MovePositionToNextGranularity();
-  std::vector<ReadAloudTextSegment> next_segments =
-      MoveToNextGranularityAndGetSegments();
-  EXPECT_EQ(next_segments[0].id, kId3);
-
-  std::vector<ReadAloudTextSegment> previous_node_ids =
-      MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_node_ids, {kId2}, {sentence2});
-
-  previous_node_ids = MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_node_ids, {kId1}, {sentence1});
-
-  // We're at the beginning of the content again, so the first sentence
-  // should be retrieved next.
-  previous_node_ids = MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_node_ids, {kId1}, {sentence1});
-
-  // After navigating previous text, navigating forwards should continue
-  // to work as expected.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Attempt to move to another node.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest, GetPreviousText_EmptyTree) {
-  // If InitAXPosition hasn't been called, GetPreviousText should return
-  // nothing.
-  EXPECT_TRUE(MoveToPreviousGranularityAndGetSegments().empty());
-  EXPECT_TRUE(GetCurrentTextSegments().empty());
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetPreviousText_SentenceSplitAcrossMultipleNodes) {
-  std::u16string sentence1 = u"The wind is howling like this ";
-  std::u16string sentence2 = u"swirling storm ";
-  std::u16string sentence3 = u"inside.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  GetCurrentTextSegments();
-  std::vector<ReadAloudTextSegment> previous_segments =
-      MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_segments, {kId1, kId2, kId3},
-                             {sentence1, sentence2, sentence3});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetPreviousText_SentenceSplitAcrossTwoNodes) {
-  std::u16string sentence1 = u"And I am almost ";
-  std::u16string sentence2 = u"there. ";
-  std::u16string sentence3 = u"I am almost there.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  // Move to last granularity.
-  controller().MovePositionToNextGranularity();
-  std::vector<ReadAloudTextSegment> previous_segments =
-      MoveToPreviousGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(previous_segments, {kId1, kId2},
-                             {sentence1, sentence2});
-
-  // After moving forward again, the third segment was returned correctly.
-  // The third segment was returned correctly after getting the next text.
-  std::vector<ReadAloudTextSegment> next_segments =
-      MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_WhenGranularityWasInitiallySkipped_ReturnsText) {
-  std::u16string sentence1 = u"See the line where the sky meets the sea? ";
-  std::u16string sentence2 = u"It calls me. ";
-  std::u16string sentence3 = u"And no one knows how far it goes.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  // Move to third node
-  controller().MovePositionToNextGranularity();
-  controller().MovePositionToNextGranularity();
-  EXPECT_EQ(GetCurrentTextSegments()[0].id, kId3);
-  EXPECT_EQ(GetCurrentTextSegments().size(), 1u);
-
-  // Move to second node which was initially skipped
-  std::vector<ReadAloudTextSegment> previous_segments =
-      MoveToPreviousGranularityAndGetSegments();
-  EXPECT_EQ(previous_segments[0].id, kId2);
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SentenceSplitAcrossMultipleNodes) {
-  std::u16string sentence1 = u"The wind is howling like this ";
-  std::u16string sentence2 = u"swirling storm ";
-  std::u16string sentence3 = u"inside.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1, kId2, kId3},
-                             {sentence1, sentence2, sentence3});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_SentenceSplitAcrossTwoNodes) {
-  std::u16string sentence1 = u"And I am almost ";
-  std::u16string sentence2 = u"there. ";
-  std::u16string sentence3 = u"I am almost there.";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1, kId2},
-                             {sentence1, sentence2});
-
-  // The third segment was returned correctly after getting the next text.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Nodes are empty at the end of the tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentTextContent_WhenCalledManyTimes_ReturnsSameText) {
-  std::u16string sentence1 = u"This is a sentence. ";
-  std::u16string sentence2 = u"This is another sentence. ";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2)});
-
-  EXPECT_EQ(controller().GetCurrentTextContent(), sentence1);
-  EXPECT_EQ(controller().GetCurrentTextContent(), sentence1);
-  EXPECT_EQ(controller().GetCurrentTextContent(), sentence1);
-  EXPECT_EQ(controller().GetCurrentTextContent(), sentence1);
-  EXPECT_EQ(controller().GetCurrentTextContent(), sentence1);
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentTextContent_ReturnsExpectedText) {
-  // TODO(crbug.com/40927698): Investigate if we can improve in scenarios when
-  // there's not a space between sentences.
-  std::u16string sentence1 = u"This is a sentence. ";
-  std::u16string sentence2 = u"This is another sentence. ";
-  std::u16string sentence3 = u"And this is yet another sentence. ";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2),
-                             std::move(static_text3)});
-
-  std::u16string content = controller().GetCurrentTextContent();
-  EXPECT_EQ(content, sentence1);
-
-  // Move to the next node
-  content = MoveToNextGranularityAndGetText();
-  EXPECT_EQ(content, sentence2);
-
-  // Move to the last node
-  content = MoveToNextGranularityAndGetText();
-  EXPECT_EQ(content, sentence3);
-
-  // Attempt to move to another node.
-  MoveToNextAndAssertEmpty();
-}
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_WithMultipleTrees) {
-  std::u16string sentence1 = u"Trials and tribulations, I\'ve had my share. ";
-  std::u16string sentence2 = u"There ain\'t nothing gonna stop me now. ";
-  std::u16string sentence3 = u"\'Cause I\'m almost there. ";
-  std::u16string ad_break = u"Click here to learn more! ";
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-  // This should have the same id as one of the other text nodes.
-  ui::AXNodeData static_text_with_duplicate_id = test::TextNode(kId2, ad_break);
-
-  ui::AXNodeData ad_child_node;
-  ad_child_node.id = 333;
-  ui::AXNodeData ad_child_root;
-
-  ui::AXTreeID ad_child_tree_id = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeUpdate ad_child_update;
-  test::SetUpdateTreeID(&ad_child_update, ad_child_tree_id);
-  ad_child_root.id = 150;
-  ad_child_root.child_ids = {kId2};
-  ad_child_update.root_id = ad_child_root.id;
-  ad_child_update.nodes = {std::move(ad_child_root),
-                           std::move(static_text_with_duplicate_id)};
-  ad_child_node.AddChildTreeId(ad_child_tree_id);
-
-  ui::AXTreeID parent_tree_id = ui::AXTreeID::CreateNewAXTreeID();
-  ui::AXTreeUpdate parent_update;
-  test::SetUpdateTreeID(&parent_update, parent_tree_id);
-  ui::AXNodeData root;
-  root.id = 1;
-  root.child_ids = {kId1, ad_child_node.id, kId2, kId3};
-
-  ad_child_update.tree_data.parent_tree_id = parent_tree_id;
-
-  parent_update.root_id = root.id;
-  parent_update.nodes = {std::move(root), std::move(static_text1),
-                         std::move(ad_child_node), std::move(static_text2),
-                         std::move(static_text3)};
-  controller().OnActiveAXTreeIDChanged(ad_child_tree_id, ukm::kInvalidSourceId,
-                                       false);
-  AccessibilityEventReceived({std::move(ad_child_update)});
-  controller().OnActiveAXTreeIDChanged(parent_tree_id, ukm::kInvalidSourceId,
-                                       false);
-  AccessibilityEventReceived({std::move(parent_update)});
-  OnAXTreeDistilled(parent_tree_id, {kId1, ad_child_node.id, kId2, kId3});
-  controller().InitAXPositionWithNode(kId1);
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // Move to the 2nd sentence
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Move to the third sentence- the content on a different tree should be
-  // skipped.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId3}, {sentence3});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_OpeningPunctuationIgnored) {
-  std::u16string sentence1 = u"And I am almost there.";
-  std::u16string sentence2 = u"[2]";
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-
-  SendUpdateAndDistillNodes({std::move(static_text1), std::move(static_text2)});
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  // The first segment was returned correctly.
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // The parenthetical expression is returned as a single separate segment.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2}, {sentence2});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
-TEST_F(ReadAnythingAppControllerV8SegmentationTest,
-       GetCurrentText_OpeningPunctuationIncludedWhenEntireNode) {
-  // Simulate breaking up the brackets across a link.
-  std::u16string sentence1 = u"And I am almost there.";
-  std::u16string sentence2 = u"[";
-  std::u16string sentence3 = u"2";
-  std::u16string sentence4 = u"]";
-  ui::AXTreeUpdate update;
-  ui::AXTreeID id_1 = ui::AXTreeID::CreateNewAXTreeID();
-  test::SetUpdateTreeID(&update, id_1);
-
-  ui::AXNodeData static_text1 = test::TextNode(kId1, sentence1);
-  ui::AXNodeData static_text2 = test::TextNode(kId2, sentence2);
-  ui::AXNodeData static_text3 = test::TextNode(kId3, sentence3);
-  ui::AXNodeData static_text4 = test::TextNode(kId4, sentence4);
-
-  static constexpr ui::AXNodeID kSuperscriptId = 13;
-  ui::AXNodeData superscript = test::GenericContainerNode(kSuperscriptId);
-  superscript.AddStringAttribute(ax::mojom::StringAttribute::kHtmlTag, "<p>");
-  superscript.child_ids = {kId2, kId3, kId4};
-
-  ui::AXNodeData root;
-  static constexpr ui::AXNodeID kRootId = 10;
-  root.id = kRootId;
-  root.child_ids = {kId1, superscript.id};
-  update.root_id = root.id;
-
-  update.nodes = {std::move(root),         std::move(static_text1),
-                  std::move(superscript),  std::move(static_text2),
-                  std::move(static_text3), std::move(static_text4)};
-  controller().OnActiveAXTreeIDChanged(id_1, ukm::kInvalidSourceId, false);
-  AccessibilityEventReceived({std::move(update)});
-  OnAXTreeDistilled(id_1, {kRootId, kId1, kSuperscriptId, kId2, kId3, kId4});
-  controller().InitAXPositionWithNode(kId1);
-
-  std::vector<ReadAloudTextSegment> next_segments = GetCurrentTextSegments();
-
-  // The first segment was returned correctly.
-  ExpectNodesMapToEntireText(next_segments, {kId1}, {sentence1});
-
-  // The next segment contains the entire bracketed statement '[2]' with both
-  // opening and closing brackets so neither bracket is read out-of-context.
-  next_segments = MoveToNextGranularityAndGetSegments();
-  ExpectNodesMapToEntireText(next_segments, {kId2, kId3, kId4},
-                             {sentence2, sentence3, sentence4});
-
-  // Nodes are empty at the end of the new tree.
-  MoveToNextAndAssertEmpty();
-}
-
 class ReadAnythingAppControllerReadabilityTest
     : public ReadAnythingAppControllerTest {
  public:
@@ -5757,6 +4617,8 @@ class ReadAnythingAppControllerReadabilityTest
         .Times(testing::AnyNumber());
     EXPECT_CALL(page_handler_, OnDistillationStatus(testing::_, testing::_))
         .Times(testing::AnyNumber());
+    EXPECT_CALL(page_handler_, AckReadingModeHidden())
+        .Times(testing::AnyNumber());
 
     // Set distiller for testing.
     auto distiller = std::make_unique<MockAXTreeDistiller>(nullptr);
@@ -5768,7 +4630,8 @@ class ReadAnythingAppControllerReadabilityTest
     std::unique_ptr<ui::AXTreeUpdate> snapshot = test::CreateInitialUpdate();
     test::SetUpdateTreeID(snapshot.get(), tree_id_);
     AccessibilityEventReceived({*snapshot});
-    controller().OnGetPresentationState(
+    controller().OnReadingModeShown(
+        read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
         read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
     controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
                                          /*is_pdf=*/false);
@@ -5868,6 +4731,29 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
 }
 
 TEST_F(ReadAnythingAppControllerReadabilityTest,
+       OnActiveAXTreeIDChanged_BeforeFirstAXUpdate_ExposesUkmSourceId) {
+  // The browser announces a page's tree and UKM source ID before the tree's
+  // first accessibility update. Readability doesn't wait for that update, so
+  // its content can arrive first.
+  const ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  const ukm::SourceId source_id = ukm::AssignNewSourceId();
+  controller().OnActiveAXTreeIDChanged(tree_id, source_id, /*is_pdf=*/false);
+  controller().UpdateContent("Title", "<p>Body</p>");
+
+  EXPECT_FALSE(model().ContainsActiveTree());
+  EXPECT_EQ(model().GetUkmSourceId(), source_id);
+
+  using Distillation = ukm::builders::Accessibility_ReadAnything_Distillation;
+  const auto entries =
+      test_ukm_recorder_->GetEntriesByName(Distillation::kEntryName);
+  ASSERT_THAT(entries, SizeIs(1));
+  EXPECT_EQ(entries[0]->source_id, source_id);
+  test_ukm_recorder_->ExpectEntryMetric(
+      entries[0], Distillation::kDistillationStatusName,
+      static_cast<int>(read_anything::mojom::DistillationStatus::kSuccess));
+}
+
+TEST_F(ReadAnythingAppControllerReadabilityTest,
        UpdateContent_ResetsSelectionMode) {
   model().set_side_panel_distillation_mode_for_testing(
       ReadAnythingAppModel::SidePanelDistillationMode::kSelection);
@@ -5945,10 +4831,12 @@ TEST_F(
   // 1. Select text outside the article while hidden and open Immersive Mode in
   // selection mode. `Draw()` sets `current_content_distillation_method` to
   // `kScreen2x`, while `next_distillation_method` remains `kReadability`.
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   SetMainPageSelection(kSidebarId, 0, kSidebarId, 5);
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   ASSERT_TRUE(controller().IsInSelectionMode());
   ASSERT_EQ(model().current_content_distillation_method(),
@@ -5959,10 +4847,12 @@ TEST_F(
   // Immersive Mode. Because `next_distillation_method` is still `kReadability`,
   // the selection update is applied via the Readability path and processed on
   // reopen rather than getting stuck queued.
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   SetMainPageSelection(kSidebarId, 0, kSidebarId, 0);
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_FALSE(controller().IsInSelectionMode());
   EXPECT_EQ(model().current_content_distillation_method(),
@@ -5974,19 +4864,22 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
   SetUpReadabilityArticlePage();
   MapRenderedReadabilityText();
 
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   SetMainPageSelection(kSidebarId, 0, kSidebarId, 5);
 
   // Because the side panel cannot be redrawn while hidden, the selection
-  // stays pending while still updating its endpoints.
+  // stays pending.
   EXPECT_FALSE(controller().IsInSelectionMode());
   EXPECT_TRUE(model().requires_post_process_selection());
-  EXPECT_TRUE(model().has_selection());
+  EXPECT_FALSE(model().has_selection());
 
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_TRUE(controller().IsInSelectionMode());
+  EXPECT_TRUE(model().has_selection());
 }
 
 TEST_F(ReadAnythingAppControllerReadabilityTest,
@@ -5994,15 +4887,17 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
   SetUpReadabilityArticlePage();
   MapRenderedReadabilityText();
 
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
   SetMainPageSelection(kSidebarId, 0, kSidebarId, 5);
 
   EXPECT_FALSE(controller().IsInSelectionMode());
   EXPECT_TRUE(model().requires_post_process_selection());
-  EXPECT_TRUE(model().has_selection());
+  EXPECT_FALSE(model().has_selection());
 
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   EXPECT_TRUE(controller().IsInSelectionMode());
   EXPECT_FALSE(model().requires_post_process_selection());
@@ -6146,6 +5041,25 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
 
   // Every new navigation should start with the preferred method (Readability in
   // this test suite).
+  EXPECT_EQ(model().current_content_distillation_method(),
+            ReadAnythingAppModel::DistillationMethod::kReadability);
+}
+
+TEST_F(ReadAnythingAppControllerReadabilityTest,
+       PhraseHighlightingEnabled_StillUsesReadability) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {features::kReadAnythingWithReadability,
+       features::kReadAnythingReadAloudPhraseHighlighting},
+      {});
+
+  EXPECT_TRUE(controller().IsReadabilityEnabled());
+
+  model().set_current_content_distillation_method(
+      ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  ui::AXTreeID new_tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  controller().OnActiveAXTreeIDChanged(new_tree_id, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/false);
   EXPECT_EQ(model().current_content_distillation_method(),
             ReadAnythingAppModel::DistillationMethod::kReadability);
 }
@@ -6667,10 +5581,6 @@ TEST_F(ReadAnythingAppControllerScreen2xTest,
 
 TEST_F(ReadAnythingAppControllerScreen2xTest,
        Screen2xDistillationStatus_LogsIfClosedBeforeTimer) {
-  // Set to active (visible)
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
-
   auto const id = ui::AXTreeID::CreateNewAXTreeID();
   const int word_count = 1234;
 
@@ -6970,6 +5880,24 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
 }
 
 TEST_F(ReadAnythingAppControllerReadabilityTest,
+       OnActiveAXTreeIDChanged_ResetsReadabilityAnchorsAndMappingState) {
+  SendUpdateWithNodes({test::LinkNode(kId1, "https://www.google.com")});
+  model().set_should_extract_anchors_from_tree_for_readability(true);
+  ASSERT_TRUE(model().ProcessAXTreeAnchors());
+  ASSERT_FALSE(model().ax_tree_anchors().empty());
+  model().set_should_extract_anchors_from_tree_for_readability(true);
+  model().set_should_map_rendered_text_to_tree_for_readability(true);
+
+  controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
+                                       ukm::kInvalidSourceId,
+                                       /*is_pdf=*/false);
+
+  EXPECT_TRUE(model().ax_tree_anchors().empty());
+  EXPECT_FALSE(model().should_extract_anchors_from_tree_for_readability());
+  EXPECT_FALSE(model().should_map_rendered_text_to_tree_for_readability());
+}
+
+TEST_F(ReadAnythingAppControllerReadabilityTest,
        MappingTriggered_OnTreeUpdate_IfBlocksAlreadyAvailable) {
   // Setup a new tree ID to simulate a navigation/new distillation pass.
   ui::AXTreeID new_tree_id = ui::AXTreeID::CreateNewAXTreeID();
@@ -7104,7 +6032,7 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
   model().set_readability_distillation_complete_for_current_tree(false);
 
   // Sanity check: Ensure content is actually there before we start.
-  ASSERT_EQ(controller().GetDomDistillerContentHtml(), stale_content);
+  ASSERT_EQ(controller().GetReadabilityContentHtml(), stale_content);
 
   EXPECT_CALL(
       page_handler_,
@@ -7116,7 +6044,7 @@ TEST_F(ReadAnythingAppControllerReadabilityTest,
   ProcessModelUpdates();
 
   EXPECT_FALSE(model().requires_readability_distillation());
-  EXPECT_TRUE(controller().GetDomDistillerContentHtml().empty());
+  EXPECT_TRUE(controller().GetReadabilityContentHtml().empty());
 }
 
 TEST_F(ReadAnythingAppControllerReadabilityTest,
@@ -7211,9 +6139,7 @@ TEST_F(ReadAnythingAppControllerTest,
   const char* histogram_name =
       "Accessibility.ReadAnything.ReadAloud.PlaybackContext";
 
-  // Test Side Panel
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  // Test Side Panel (see SetUp()).
   controller().OnIsSpeechActiveChanged(true);
   histograms.ExpectUniqueSample(
       histogram_name,
@@ -7221,7 +6147,7 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnIsSpeechActiveChanged(false);
 
   // Test Immersive
-  controller().OnGetPresentationState(
+  CloseAndReopen(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   controller().OnIsSpeechActiveChanged(true);
   histograms.ExpectBucketCount(
@@ -7239,11 +6165,38 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_PdfInSidePanel) {
   model().set_page_start_time(base::TimeTicks::Now() - base::Seconds(15));
 
   EXPECT_CALL(page_handler_, AckReadingModeHidden());
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   histograms.ExpectTotalCount(
       "Accessibility.ReadAnything.PageDuration.PdfInSidePanel", 1);
   EXPECT_FALSE(model().page_start_time().has_value());
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       OnReadingModeHidden_AppliesStateAfterSessionMetrics) {
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
+      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
+  model().SetIsPdf(false);
+  model().set_page_start_time(base::TimeTicks::Now() - base::Seconds(30));
+  base::HistogramTester histograms;
+
+  // Closing the overlay records its page duration before Reading Mode becomes
+  // inactive, so the sample names the overlay.
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.PageDuration.WebPageInFullPage", 1);
+  histograms.ExpectTotalCount(
+      "Accessibility.ReadAnything.PageDuration.WebPageInSidePanel", 0);
+  EXPECT_EQ(model().active_presentation_state(),
+            read_anything::mojom::ReadAnythingPresentationState::kInactive);
 }
 
 TEST_F(ReadAnythingAppControllerTest, LogPageDuration_WebPageInFullPage) {
@@ -7259,6 +6212,8 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_WebPageInFullPage) {
   histograms.ExpectTotalCount(
       "Accessibility.ReadAnything.PageDuration.WebPageInFullPage", 1);
   EXPECT_FALSE(model().page_start_time().has_value());
+  EXPECT_EQ(model().active_presentation_state(),
+            read_anything::mojom::ReadAnythingPresentationState::kInactive);
 }
 
 TEST_F(ReadAnythingAppControllerTest, LogPageDuration_NoStartTimeNoLog) {
@@ -7277,7 +6232,8 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_NoStartTimeNoLog) {
 TEST_F(ReadAnythingAppControllerTest,
        Screen2xDistillationStatus_NotLoggedWhenHidden) {
   // Set to inactive (hidden)
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   auto const id = ui::AXTreeID::CreateNewAXTreeID();
@@ -7294,10 +6250,7 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        Screen2xDistillationStatus_DoesNotRelogOnReopenWithoutRedistillation) {
-  // 1. Open RM
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
-
+  // 1. Reading Mode is open (see SetUp()).
   auto const id = ui::AXTreeID::CreateNewAXTreeID();
   const int word_count = 1234;
 
@@ -7311,11 +6264,13 @@ TEST_F(ReadAnythingAppControllerTest,
       /*just_hidden=*/false);  // First log happens here
 
   // 2. Close RM
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   // 3. Reopen RM
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   RecordScreen2xDistillationStatus(
       /*just_hidden=*/false);  // Nothing should log here
@@ -7354,10 +6309,7 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        Screen2xDistillationStatus_LogsOnReopenOnNewPage) {
-  // 1. Open RM on first page (Page A)
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
-
+  // 1. Reading Mode is open on the first page (Page A, see SetUp()).
   auto const id1 = ui::AXTreeID::CreateNewAXTreeID();
   const int word_count1 = 100;
 
@@ -7379,7 +6331,8 @@ TEST_F(ReadAnythingAppControllerTest,
   Mock::VerifyAndClearExpectations(distiller_);
 
   // 2. Close RM
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   // 3. Go to new page (Page B) while RM is closed
@@ -7405,7 +6358,8 @@ TEST_F(ReadAnythingAppControllerTest,
   EXPECT_CALL(page_handler_, OnDistillationStatus(testing::_, word_count2))
       .Times(1);
   ExpectDistill(1);
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   RecordScreen2xDistillationStatus(
       /*just_hidden=*/false);  // Let the reopened status log
@@ -7435,9 +6389,7 @@ TEST_F(ReadAnythingAppControllerTest,
   scoped_feature_list.InitAndEnableFeature(
       features::kReadAnythingWithReadability);
 
-  // 1. Open RM on Page A (visible)
-  controller().OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
+  // 1. Reading Mode is open on Page A (see SetUp()).
 
   // Expect success logged once for Page A
   EXPECT_CALL(
@@ -7449,7 +6401,8 @@ TEST_F(ReadAnythingAppControllerTest,
   VerifyAndClearPageHandlerExpectations();
 
   // 2. Close RM (hidden)
-  controller().OnGetPresentationState(
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
 
   // 3. Navigate to Page B (resets logged status)
@@ -7468,7 +6421,8 @@ TEST_F(ReadAnythingAppControllerTest,
       OnDistillationStatus(read_anything::mojom::DistillationStatus::kSuccess,
                            testing::_))
       .Times(1);
-  controller().OnGetPresentationState(
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kAppMenu,
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   VerifyAndClearPageHandlerExpectations();
 
@@ -7480,11 +6434,44 @@ TEST_F(ReadAnythingAppControllerTest,
 }
 
 TEST_F(ReadAnythingAppControllerTest,
+       ReadabilityDistillationStatus_ColdStart_RecordedWhenShown) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kReadAnythingWithReadability);
+
+  // SetUp() shows Reading Mode. Hide it, then simulate a new WebUI that
+  // hasn't received a lifecycle message yet.
+  controller().OnReadingModeHidden(
+      /*tab_active=*/true,
+      read_anything::mojom::ReadAnythingPresentationState::kInactive);
+  model().set_active_presentation_state(
+      read_anything::mojom::ReadAnythingPresentationState::kUndefined);
+
+  // Content drawn while a cold host loads isn't recorded until Reading Mode is
+  // shown, so the browser has the open trigger by then.
+  EXPECT_CALL(page_handler_, OnDistillationStatus(testing::_, testing::_))
+      .Times(0);
+  controller().UpdateContent("Title", "Content");
+  VerifyAndClearPageHandlerExpectations();
+
+  EXPECT_CALL(
+      page_handler_,
+      OnDistillationStatus(read_anything::mojom::DistillationStatus::kSuccess,
+                           testing::_))
+      .Times(1);
+  controller().OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip,
+      read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
+  page_handler_.FlushForTesting();
+}
+
+TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_ResetsWillHideAndAllowsLogSpeechStop) {
   base::HistogramTester histogram_tester;
 
   EXPECT_CALL(page_handler_, AckReadingModeHidden()).Times(1);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   EXPECT_TRUE(model().will_hide());
 
   // While hidden/will_hide, LogSpeechStop should be suppressed.
@@ -7495,7 +6482,8 @@ TEST_F(ReadAnythingAppControllerTest,
 
   // When Reading Mode is shown again, will_hide should be reset.
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip);
+      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_FALSE(model().will_hide());
 
   // LogSpeechStop should now log properly.
@@ -7508,41 +6496,42 @@ TEST_F(ReadAnythingAppControllerTest,
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_StartsNewLineFocusSessionIfLineFocusOn) {
-  EnableLineFocus();
   base::HistogramTester histogram_tester;
   model().set_line_focus_enabled(true);
   StartLineFocusSession();
 
   EXPECT_CALL(page_handler_, AckReadingModeHidden()).Times(2);
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   histogram_tester.ExpectTotalCount(
       "Accessibility.ReadAnything.LineFocusSessionLength", 1);
   ASSERT_FALSE(model().line_focus_session_start_time().has_value());
 
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip);
+      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_TRUE(model().line_focus_session_start_time().has_value());
 
   // The session from the reopened Reading Mode is logged on the next hide.
-  controller().OnReadingModeHidden(true);
+  controller().OnReadingModeHidden(
+      true, read_anything::mojom::ReadAnythingPresentationState::kInactive);
   histogram_tester.ExpectTotalCount(
       "Accessibility.ReadAnything.LineFocusSessionLength", 2);
 }
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_DoesNotStartLineFocusSessionIfLineFocusOff) {
-  EnableLineFocus();
   model().set_line_focus_enabled(false);
 
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip);
+      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
 
   EXPECT_FALSE(model().line_focus_session_start_time().has_value());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
        OnReadingModeShown_PreservesExistingLineFocusSessionIfAlreadyActive) {
-  EnableLineFocus();
   model().set_line_focus_enabled(true);
   StartLineFocusSession();
 
@@ -7551,22 +6540,12 @@ TEST_F(ReadAnythingAppControllerTest,
       model().line_focus_session_start_time().value();
 
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip);
+      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
 
   EXPECT_TRUE(model().line_focus_session_start_time().has_value());
   EXPECT_EQ(model().line_focus_session_start_time().value(),
             initial_start_time);
-}
-
-TEST_F(ReadAnythingAppControllerTest,
-       OnReadingModeShown_DoesNotStartLineFocusSessionWithoutFlag) {
-  DisableLineFocus();
-  model().set_line_focus_enabled(true);
-
-  controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip);
-
-  EXPECT_FALSE(model().line_focus_session_start_time().has_value());
 }
 
 TEST_F(ReadAnythingAppControllerTest,
@@ -7582,7 +6561,8 @@ TEST_F(ReadAnythingAppControllerTest,
                    ReadAloudAppModel::kSpeechStopSourceHistogramName));
 
   controller().OnReadingModeShown(
-      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip);
+      read_anything::mojom::ReadAnythingOpenTrigger::kOmniboxChip,
+      read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   EXPECT_FALSE(model().will_hide());
 
   LogSpeechStop(
@@ -7669,6 +6649,74 @@ TEST_F(ReadAnythingAppControllerTest,
 
   // Verify that node ID 2 WAS added to displayed_nodes_pending_deletion_.
   EXPECT_TRUE(IsNodePendingDeletion(2));
+}
+
+TEST_F(ReadAnythingAppControllerTest, OnNodeWillBeDeleted_Pdf_Ignored) {
+  // Same setup as OnNodeWillBeDeleted_ActiveTree_Processed, but for a PDF.
+  model().set_next_distillation_method(
+      ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  model().SetIsPdf(true);
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  update.nodes = {test::TextNode(/* id= */ 2)};
+  AccessibilityEventReceived({std::move(update)});
+
+  model().Reset({2});
+  model().ComputeDisplayNodeIdsForDistilledTree();
+  ASSERT_TRUE(model().GetCurrentlyVisibleNodes()->contains(2));
+
+  const auto& tree_infos = model().tree_infos_for_testing();
+  auto it = tree_infos.find(tree_id_);
+  ASSERT_NE(it, tree_infos.end());
+  ui::AXTree* active_tree = it->second->manager->ax_tree();
+  ui::AXNode* active_node = active_tree->GetFromId(2);
+  ASSERT_NE(active_node, nullptr);
+
+  // PDF nodes can be temporarily removed from the tree, e.g. while the PDF
+  // viewer shows a modal menu. The displayed node should not be marked for
+  // deletion, which would remove it from the side panel.
+  controller().OnNodeWillBeDeleted(active_tree, active_node);
+
+  EXPECT_FALSE(IsNodePendingDeletion(2));
+  EXPECT_TRUE(model().GetCurrentlyVisibleNodes()->contains(2));
+}
+
+TEST_F(ReadAnythingAppControllerTest,
+       Pdf_DisplayedNodesTemporarilyRemoved_KeepsContentAndRedistills) {
+  SendUpdateWithNodes({test::TextNode(kId1, u"First page."),
+                       test::TextNode(kId2, u"Second page."),
+                       test::TextNode(kId3, u"Third page.")});
+
+  // Set up a PDF and display its content once the debouncer finishes.
+  controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+  OnAXTreeDistilled(tree_id_, {kId1, kId2, kId3});
+  task_environment_.FastForwardBy(base::Milliseconds(500));
+  ASSERT_THAT(model().display_node_ids(),
+              testing::IsSupersetOf({kId1, kId2, kId3}));
+
+  // Simulate the PDF viewer opening a modal menu, which removes the PDF
+  // content from the tree. The displayed content is kept, and no distillation
+  // is triggered because the tree shrank.
+  ExpectDistill(0);
+  ui::AXNodeData empty_root;
+  empty_root.id = 1;
+  SendUpdateWithNodes({std::move(empty_root)});
+  EXPECT_THAT(model().display_node_ids(),
+              testing::IsSupersetOf({kId1, kId2, kId3}));
+  Mock::VerifyAndClearExpectations(distiller_);
+
+  // Simulate the menu closing, which restores the PDF content. The tree grew,
+  // so the content is redistilled.
+  ExpectDistill(1);
+  ui::AXNodeData restored_root;
+  restored_root.id = 1;
+  restored_root.child_ids = {kId1, kId2, kId3};
+  SendUpdateWithNodes({std::move(restored_root),
+                       test::TextNode(kId1, u"First page."),
+                       test::TextNode(kId2, u"Second page."),
+                       test::TextNode(kId3, u"Third page.")});
+  Mock::VerifyAndClearExpectations(distiller_);
 }
 
 TEST_F(ReadAnythingAppControllerTest, OnNodeDeleted_InactiveTree_Ignored) {
@@ -8045,6 +7093,12 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
 TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
        UpdateContent_WithContent_ReadabilityUsed) {
   UseReadability();
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationInProgress))
+      .Times(1);
   ReadabilityReply& reply = ExpectReadabilityRequest();
   controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
                                        ukm::kInvalidSourceId, false);
@@ -8053,16 +7107,110 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
             read_anything::mojom::ReadAnythingDistillationState::
                 kDistillationInProgress);
 
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationWithContent))
+      .Times(1);
   Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
         "Title", "<p>Content</p>");
+  page_handler_.FlushForTesting();
 
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationWithContent);
   EXPECT_EQ(model().current_content_distillation_method(),
             ReadAnythingAppModel::DistillationMethod::kReadability);
   EXPECT_EQ(model().next_distillation_method(),
             ReadAnythingAppModel::DistillationMethod::kReadability);
   EXPECT_TRUE(model().readability_distillation_complete_for_current_tree());
-  EXPECT_EQ(controller().GetDomDistillerTitle(), "Title");
-  EXPECT_EQ(controller().GetDomDistillerContentHtml(), "<p>Content</p>");
+  EXPECT_EQ(controller().GetReadabilityTitle(), "Title");
+  EXPECT_EQ(controller().GetReadabilityContentHtml(), "<p>Content</p>");
+}
+
+TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
+       UpdateContent_WithContent_ProcessesPendingSelection) {
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  std::unique_ptr<ui::AXTreeUpdate> snapshot = test::CreateInitialUpdate();
+  test::SetUpdateTreeID(snapshot.get(), tree_id);
+  snapshot->has_tree_data = true;
+  snapshot->tree_data.sel_anchor_object_id = 2;
+  snapshot->tree_data.sel_anchor_offset = 0;
+  snapshot->tree_data.sel_focus_object_id = 3;
+  snapshot->tree_data.sel_focus_offset = 1;
+  AccessibilityEventReceived({*snapshot});
+
+  UseReadability();
+  ReadabilityReply& reply = ExpectReadabilityRequest();
+  controller().OnActiveAXTreeIDChanged(tree_id, ukm::kInvalidSourceId, false);
+  page_handler_.FlushForTesting();
+  ASSERT_FALSE(model().has_selection());
+
+  // UpdateContent() must set kDistillationWithContent before checking
+  // IsUpdateProcessingPaused(), otherwise PostProcessSelection() is skipped.
+  Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
+        "Title", "<p>Content</p>");
+
+  EXPECT_TRUE(model().has_selection());
+}
+
+TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
+       UpdateContent_IneligibleFallbackToScreen2x_DoesNotEmitPrematureEmpty) {
+  ui::AXTreeID tree_id = ui::AXTreeID::CreateNewAXTreeID();
+  std::unique_ptr<ui::AXTreeUpdate> update = test::CreateInitialUpdate();
+  test::SetUpdateTreeID(update.get(), tree_id);
+  update->nodes[0].role = ax::mojom::Role::kMain;
+  for (size_t i = 1; i < update->nodes.size(); ++i) {
+    update->nodes[i].role = ax::mojom::Role::kParagraph;
+  }
+  AccessibilityEventReceived({*update});
+
+  UseReadability();
+  ReadabilityReply& reply = ExpectReadabilityRequest();
+  controller().OnActiveAXTreeIDChanged(tree_id, ukm::kInvalidSourceId, false);
+  page_handler_.FlushForTesting();
+  VerifyAndClearPageHandlerExpectations();
+
+  // Falling back to Screen2x must not send kDistillationEmpty before Screen2x
+  // finishes; Screen2x finds content and transitions straight to WithContent.
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationEmpty))
+      .Times(0);
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationWithContent))
+      .Times(1);
+
+  Reply(reply,
+        read_anything::mojom::ReadabilityDistillationResult::kIneligible);
+  page_handler_.FlushForTesting();
+
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationWithContent);
+  EXPECT_THAT(model().content_node_ids(), ElementsAre(2, 3, 4));
+}
+
+TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
+       ReplyCancelled_DoesNotChangeDistillationState) {
+  UseReadability();
+  ReadabilityReply& reply = ExpectReadabilityRequest();
+  controller().OnActiveAXTreeIDChanged(ui::AXTreeID::CreateNewAXTreeID(),
+                                       ukm::kInvalidSourceId, false);
+  page_handler_.FlushForTesting();
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_, OnDistillationStateChanged(testing::_)).Times(0);
+
+  Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kCancelled);
+  page_handler_.FlushForTesting();
+
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationInProgress);
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
@@ -8095,17 +7243,34 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
   ASSERT_FALSE(model().ContainsActiveTree());
 
   // Without an active tree, falling back to Screen2x defers instantiating and
-  // running Screen2xDistiller until the tree arrives.
+  // running Screen2xDistiller until the tree arrives, keeping distillation in
+  // progress rather than prematurely reporting kDistillationEmpty.
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_, OnDistillationStateChanged(testing::_)).Times(0);
   Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kEmpty);
+  page_handler_.FlushForTesting();
 
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationInProgress);
   EXPECT_EQ(model().next_distillation_method(),
             ReadAnythingAppModel::DistillationMethod::kScreen2x);
   EXPECT_TRUE(model().requires_distillation());
   EXPECT_EQ(active_distiller()->GetDistillationMethod(),
             ReadAnythingAppModel::DistillationMethod::kReadability);
 
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationEmpty))
+      .Times(1);
   AddTree(tree_id);
+  page_handler_.FlushForTesting();
 
+  EXPECT_EQ(
+      model().distillation_state(),
+      read_anything::mojom::ReadAnythingDistillationState::kDistillationEmpty);
   EXPECT_EQ(active_distiller()->GetDistillationMethod(),
             ReadAnythingAppModel::DistillationMethod::kScreen2x);
   EXPECT_FALSE(model().requires_distillation());
@@ -8132,6 +7297,79 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
             ReadAnythingAppModel::DistillationMethod::kReadability);
   EXPECT_EQ(active_distiller()->GetDistillationMethod(),
             ReadAnythingAppModel::DistillationMethod::kReadability);
+}
+
+namespace {
+
+// A Screen2x distiller whose result never arrives, like one still waiting on
+// the ScreenAI service.
+class PendingScreen2xDistiller : public ReadAnythingDistiller {
+ public:
+  void Distill(const DistillationRequest& request) override {}
+  void Reset() override {}
+  bool IsDistillationInProgress() const override { return true; }
+  ReadAnythingAppModel::DistillationMethod GetDistillationMethod()
+      const override {
+    return ReadAnythingAppModel::DistillationMethod::kScreen2x;
+  }
+};
+
+// Creates PendingScreen2xDistiller for Screen2x, and the real distillers
+// otherwise.
+class PendingScreen2xDistillerFactory : public ReadAnythingDistillerFactory {
+ public:
+  using ReadAnythingDistillerFactory::ReadAnythingDistillerFactory;
+
+  std::unique_ptr<ReadAnythingDistiller> CreateDistiller(
+      ReadAnythingAppModel::DistillationMethod method,
+      ReadAnythingDistiller::DistillationCompleteCallback callback) override {
+    if (method == ReadAnythingAppModel::DistillationMethod::kScreen2x) {
+      return std::make_unique<PendingScreen2xDistiller>();
+    }
+    return ReadAnythingDistillerFactory::CreateDistiller(method,
+                                                         std::move(callback));
+  }
+};
+
+}  // namespace
+
+TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
+       NavigatingDuringScreen2xDistillation_DoesNotStayPaused) {
+  SetDistillerFactory<PendingScreen2xDistillerFactory>();
+
+  // Start a Screen2x distillation on a PDF.
+  ui::AXTreeID pdf_tree = ui::AXTreeID::CreateNewAXTreeID();
+  AddTree(pdf_tree);
+  controller().OnActiveAXTreeIDChanged(pdf_tree, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+  ASSERT_TRUE(controller().IsUpdateProcessingPaused());
+
+  // Before it finishes, navigate to a page that uses Readability. This
+  // replaces the Screen2x distiller, so its result never arrives.
+  UseReadability();
+  ui::AXTreeID web_tree = ui::AXTreeID::CreateNewAXTreeID();
+  AddTree(web_tree);
+  ReadabilityReply& reply = ExpectReadabilityRequest();
+  controller().OnActiveAXTreeIDChanged(web_tree, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/false);
+  page_handler_.FlushForTesting();
+  Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
+        "Title", "<p>Body</p>");
+  EXPECT_FALSE(controller().IsUpdateProcessingPaused());
+
+  // Link clicks reach the browser.
+  EXPECT_CALL(page_handler_, OnLinkClicked(web_tree, 2)).Times(1);
+  controller().OnLinkClicked(2);
+  page_handler_.FlushForTesting();
+
+  // A later PDF starts distilling.
+  ui::AXTreeID next_pdf_tree = ui::AXTreeID::CreateNewAXTreeID();
+  AddTree(next_pdf_tree);
+  controller().OnActiveAXTreeIDChanged(next_pdf_tree, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+  EXPECT_EQ(active_distiller()->GetDistillationMethod(),
+            ReadAnythingAppModel::DistillationMethod::kScreen2x);
+  EXPECT_FALSE(model().requires_distillation());
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
@@ -8161,7 +7399,7 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
   Reply(stale_reply,
         read_anything::mojom::ReadabilityDistillationResult::kSuccess, "Stale",
         "<p>Stale</p>");
-  EXPECT_TRUE(controller().GetDomDistillerContentHtml().empty());
+  EXPECT_TRUE(controller().GetReadabilityContentHtml().empty());
 }
 
 TEST_F(
@@ -8192,7 +7430,7 @@ TEST_F(
   Reply(stale_reply,
         read_anything::mojom::ReadabilityDistillationResult::kSuccess, "Stale",
         "<p>Stale</p>");
-  EXPECT_TRUE(controller().GetDomDistillerContentHtml().empty());
+  EXPECT_TRUE(controller().GetReadabilityContentHtml().empty());
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
@@ -8214,12 +7452,12 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
         read_anything::mojom::ReadabilityDistillationResult::kSuccess, "Stale",
         "<p>Stale</p>");
   EXPECT_FALSE(model().readability_distillation_complete_for_current_tree());
-  EXPECT_TRUE(controller().GetDomDistillerContentHtml().empty());
+  EXPECT_TRUE(controller().GetReadabilityContentHtml().empty());
 
   Reply(fresh_reply,
         read_anything::mojom::ReadabilityDistillationResult::kSuccess, "Fresh",
         "<p>Fresh</p>");
-  EXPECT_EQ(controller().GetDomDistillerContentHtml(), "<p>Fresh</p>");
+  EXPECT_EQ(controller().GetReadabilityContentHtml(), "<p>Fresh</p>");
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
@@ -8235,7 +7473,7 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorTest,
   Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
         "Title", "<p>Content</p>");
 
-  EXPECT_TRUE(controller().GetDomDistillerContentHtml().empty());
+  EXPECT_TRUE(controller().GetReadabilityContentHtml().empty());
 }
 
 class ReadAnythingAppControllerDistillerRefactorSelectTextTest
@@ -8274,7 +7512,7 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorSelectTextTest,
   EXPECT_FALSE(model().requires_readability_distillation());
   Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
         "Title", "<p>New content</p>");
-  EXPECT_EQ(controller().GetDomDistillerContentHtml(), "<p>New content</p>");
+  EXPECT_EQ(controller().GetReadabilityContentHtml(), "<p>New content</p>");
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorSelectTextTest,
@@ -8297,16 +7535,37 @@ TEST_F(
   // Simulate an SPA navigation that changes the root URL on the same tree.
   AddTree(tree_id_, "https://example.com/page2");
   model().set_requires_readability_distillation(true);
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationInProgress))
+      .Times(1);
   ReadabilityReply& reply = ExpectReadabilityRequest(
       read_anything::mojom::ReadabilityDistillationReason::kRedistill);
 
   ProcessModelUpdates();
   page_handler_.FlushForTesting();
 
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationInProgress);
   EXPECT_FALSE(model().requires_readability_distillation());
+
+  VerifyAndClearPageHandlerExpectations();
+  EXPECT_CALL(page_handler_,
+              OnDistillationStateChanged(
+                  read_anything::mojom::ReadAnythingDistillationState::
+                      kDistillationWithContent))
+      .Times(1);
   Reply(reply, read_anything::mojom::ReadabilityDistillationResult::kSuccess,
         "Title 2", "<p>Page 2 content</p>");
-  EXPECT_EQ(controller().GetDomDistillerContentHtml(), "<p>Page 2 content</p>");
+  page_handler_.FlushForTesting();
+
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationWithContent);
+  EXPECT_EQ(controller().GetReadabilityContentHtml(), "<p>Page 2 content</p>");
 }
 
 TEST_F(ReadAnythingAppControllerDistillerRefactorSelectTextTest,
@@ -8320,28 +7579,35 @@ TEST_F(ReadAnythingAppControllerDistillerRefactorSelectTextTest,
   page_handler_.FlushForTesting();
 
   // Speech is playing when the reply arrives, so completing distillation is
-  // deferred until speech stops.
+  // deferred until speech stops, while distillation state transitions to
+  // kDistillationWithContent so stopping speech is not blocked.
   controller().OnIsSpeechActiveChanged(true);
   Reply(deferred_reply,
         read_anything::mojom::ReadabilityDistillationResult::kSuccess, "Title",
         "<p>Content</p>");
 
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationWithContent);
   EXPECT_TRUE(model().requires_readability_distillation());
   EXPECT_FALSE(model().readability_distillation_complete_for_current_tree());
 
   // Stopping speech triggers a re-distillation.
-  model().set_distillation_state(
-      read_anything::mojom::ReadAnythingDistillationState::
-          kDistillationWithContent);
   ReadabilityReply& redistill_reply = ExpectReadabilityRequest(
       read_anything::mojom::ReadabilityDistillationReason::kRedistill);
   controller().OnIsSpeechActiveChanged(false);
   page_handler_.FlushForTesting();
 
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationInProgress);
   EXPECT_FALSE(model().requires_readability_distillation());
   Reply(redistill_reply,
         read_anything::mojom::ReadabilityDistillationResult::kSuccess, "Title",
         "<p>Content</p>");
+  EXPECT_EQ(model().distillation_state(),
+            read_anything::mojom::ReadAnythingDistillationState::
+                kDistillationWithContent);
   EXPECT_TRUE(model().readability_distillation_complete_for_current_tree());
 }
 

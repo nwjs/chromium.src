@@ -5,7 +5,6 @@
 import 'chrome://contextual-tasks/top_toolbar.js';
 import 'chrome://contextual-tasks/sources_menu.js';
 
-import {BrowserProxyImpl} from 'chrome://contextual-tasks/contextual_tasks_browser_proxy.js';
 import {ToolbarBrowserProxyImpl} from 'chrome://contextual-tasks/contextual_tasks_toolbar_browser_proxy.js';
 import type {ContextualTasksFaviconGroupElement} from 'chrome://contextual-tasks/favicon_group.js';
 import type {ProfileTooltipElement} from 'chrome://contextual-tasks/profile_tooltip.js';
@@ -19,8 +18,8 @@ import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
 import {MockTimer} from 'chrome://webui-test/mock_timer.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {assertHTMLElement} from './contextual_tasks_test_utils.js';
-import {TestContextualTasksBrowserProxy, TestToolbarBrowserProxy} from './test_contextual_tasks_browser_proxy.js';
+import {assertHTMLElement, setupTestHandler} from './contextual_tasks_test_utils.js';
+import {TestToolbarBrowserProxy} from './test_contextual_tasks_browser_proxy.js';
 
 // clang-format off
 // <if expr="not is_android">
@@ -33,17 +32,35 @@ import type {TestContextualTasksToolbarUiService} from './test_contextual_tasks_
 
 suite('TopToolbarTest', () => {
   let topToolbar: TopToolbarElement;
-  let proxy: TestContextualTasksBrowserProxy;
   let toolbarProxy: TestToolbarBrowserProxy;
 
+  // Ignore OS-level window blur/resize events (e.g. from parallel browser_tests
+  // windows stealing focus or asynchronous host window layout) so open menus do
+  // not close mid-test. Synthetic events (`!e.isTrusted`) dispatched by focus
+  // loss tests still propagate normally.
+  function stopTrustedWindowEvent(e: Event) {
+    if (e.isTrusted) {
+      e.stopImmediatePropagation();
+    }
+  }
+
+  suiteSetup(() => {
+    window.addEventListener('blur', stopTrustedWindowEvent, true);
+    window.addEventListener('resize', stopTrustedWindowEvent, true);
+  });
+
+  suiteTeardown(() => {
+    window.removeEventListener('blur', stopTrustedWindowEvent, true);
+    window.removeEventListener('resize', stopTrustedWindowEvent, true);
+  });
+
   setup(() => {
-    proxy = new TestContextualTasksBrowserProxy(
-        'chrome://webui-test/contextual_tasks/test.html');
-    BrowserProxyImpl.setInstance(proxy);
+    setupTestHandler('chrome://webui-test/contextual_tasks/test.html');
     toolbarProxy = new TestToolbarBrowserProxy();
     ToolbarBrowserProxyImpl.setInstance(toolbarProxy);
     loadTimeData.overrideValues({
       contextManagementInComposeboxEnabled: false,
+      contextualTasksDogfoodFeedbackEnabled: false,
       contextualTasksEnableSpatialModelToolbarLayout: false,
       contextualTasksEnableSpatialModelToolbarLayoutNewThreadInOverflow: false,
       contextualTasksUnboundedMenuEnabled: false,
@@ -99,13 +116,14 @@ suite('TopToolbarTest', () => {
   (loadTimeData.getBoolean('isSmallDeviceFormFactor') ?
        suite.skip :
        suite)('Expand button enabled', () => {
-    setup(() => {
+    setup(async () => {
       document.body.innerHTML = window.trustedTypes!.emptyHTML;
 
       loadTimeData.overrideValues({expandButtonEnabled: true});
 
       topToolbar = document.createElement('top-toolbar');
       document.body.appendChild(topToolbar);
+      await microtasksFinished();
     });
 
     test('shows correct logo', () => {
@@ -435,6 +453,7 @@ suite('TopToolbarTest', () => {
     test(
         'logo click does not trigger page info when flag disabled',
         async () => {
+          const metrics = fakeMetricsPrivate();
           document.body.innerHTML = window.trustedTypes!.emptyHTML;
           loadTimeData.overrideValues({
             contextualTasksSidePanelRearchitectureEnabled: false,
@@ -447,14 +466,39 @@ suite('TopToolbarTest', () => {
               '.top-toolbar-logo-button');
           assertHTMLElement(logo);
           assertFalse(logo.classList.contains('clickable'));
+          assertEquals('', logo.title);
+          assertEquals(null, logo.getAttribute('aria-label'));
 
           logo.click();
           assertEquals(
               0, toolbarProxy.handler.getCallCount('showPageInfoBubble'));
+          assertEquals(
+              0,
+              metrics.count('ContextualTasks.WebUI.UserAction.OpenPageInfo'));
+        });
+
+    test(
+        'logo button has hover tooltip and accessible name when flag enabled',
+        async () => {
+          document.body.innerHTML = window.trustedTypes!.emptyHTML;
+          loadTimeData.overrideValues({
+            contextualTasksSidePanelRearchitectureEnabled: true,
+          });
+          topToolbar = document.createElement('top-toolbar');
+          document.body.appendChild(topToolbar);
+          await microtasksFinished();
+
+          const logo = topToolbar.shadowRoot.querySelector<HTMLElement>(
+              '.top-toolbar-logo-button');
+          assertHTMLElement(logo);
+          assertEquals('View site information', logo.title);
+          assertEquals(
+              'View site information', logo.getAttribute('aria-label'));
         });
 
     test(
         'logo pointer click triggers page info when flag enabled', async () => {
+          const metrics = fakeMetricsPrivate();
           document.body.innerHTML = window.trustedTypes!.emptyHTML;
           loadTimeData.overrideValues({
             contextualTasksSidePanelRearchitectureEnabled: true,
@@ -472,9 +516,17 @@ suite('TopToolbarTest', () => {
           const isPointer =
               await toolbarProxy.handler.whenCalled('showPageInfoBubble');
           assertTrue(isPointer);
+          assertEquals(
+              2,
+              metrics.count('ContextualTasks.WebUI.UserAction.OpenPageInfo'));
+          assertEquals(
+              1,
+              metrics.count(
+                  'ContextualTasks.WebUI.UserAction.OpenPageInfo', true));
         });
 
     test('logo enter key triggers page info when flag enabled', async () => {
+      const metrics = fakeMetricsPrivate();
       document.body.innerHTML = window.trustedTypes!.emptyHTML;
       loadTimeData.overrideValues({
         contextualTasksSidePanelRearchitectureEnabled: true,
@@ -491,9 +543,12 @@ suite('TopToolbarTest', () => {
       const isPointer =
           await toolbarProxy.handler.whenCalled('showPageInfoBubble');
       assertFalse(isPointer);
+      assertEquals(
+          2, metrics.count('ContextualTasks.WebUI.UserAction.OpenPageInfo'));
     });
 
     test('logo space key triggers page info when flag enabled', async () => {
+      const metrics = fakeMetricsPrivate();
       document.body.innerHTML = window.trustedTypes!.emptyHTML;
       loadTimeData.overrideValues({
         contextualTasksSidePanelRearchitectureEnabled: true,
@@ -511,6 +566,8 @@ suite('TopToolbarTest', () => {
       const isPointer =
           await toolbarProxy.handler.whenCalled('showPageInfoBubble');
       assertFalse(isPointer);
+      assertEquals(
+          2, metrics.count('ContextualTasks.WebUI.UserAction.OpenPageInfo'));
     });
 
     test(
@@ -712,7 +769,7 @@ suite('TopToolbarTest', () => {
   });
 
   suite('Expand button and menu for lens flows disabled', () => {
-    setup(() => {
+    setup(async () => {
       document.body.innerHTML = window.trustedTypes!.emptyHTML;
 
       loadTimeData.overrideValues({
@@ -725,6 +782,7 @@ suite('TopToolbarTest', () => {
 
       topToolbar = document.createElement('top-toolbar');
       document.body.appendChild(topToolbar);
+      await microtasksFinished();
     });
 
     const isPhone = loadTimeData.getBoolean('isSmallDeviceFormFactor');
@@ -846,7 +904,7 @@ suite('TopToolbarTest', () => {
   (loadTimeData.getBoolean('isSmallDeviceFormFactor') ?
        suite.skip :
        suite)('Menu for lens flows only', () => {
-    setup(() => {
+    setup(async () => {
       document.body.innerHTML = window.trustedTypes!.emptyHTML;
 
       loadTimeData.overrideValues({
@@ -858,6 +916,7 @@ suite('TopToolbarTest', () => {
 
       topToolbar = document.createElement('top-toolbar');
       document.body.appendChild(topToolbar);
+      await microtasksFinished();
     });
 
     test('hides overflow menu button on ai page, shown for lens', async () => {
@@ -1228,7 +1287,8 @@ suite('TopToolbarTest', () => {
     test('forwards permission chip delegate calls to service', async () => {
       topToolbar.permissionDashboardState = {
         indicatorChip: createFakeChip(),
-        requestChip: createFakeChip({isVisible: true, iconName: 'kMicIcon'}),
+        requestChip: createFakeChip(
+            {isVisible: true, isFullyCollapsed: true, iconName: 'kMicIcon'}),
         isDividerVisible: false,
       };
       await microtasksFinished();
@@ -1558,6 +1618,33 @@ suite('TopToolbarTest', () => {
       assertFalse(tooltip.isOpen);
     });
 
+    test('labels sign out based on signed in account count', async () => {
+      loadTimeData.overrideValues({
+        accountMenuSignOut: 'Sign out',
+        accountMenuSignOutOfAllAccounts: 'Sign out of all accounts',
+      });
+      topToolbar.profileAvatarUrl = 'data:image/png;base64,fakeImageData';
+      toolbarProxy.callbackRouterRemote.setSignedInAccountCount(1);
+      await microtasksFinished();
+
+      const profileIndicator =
+          topToolbar.shadowRoot.querySelector<HTMLElement>('#profileIndicator');
+      assertTrue(!!profileIndicator);
+      profileIndicator.click();
+      await microtasksFinished();
+
+      const accountMenu = topToolbar.$.accountMenu.get();
+      const signOutButton =
+          accountMenu.shadowRoot.querySelector<HTMLElement>('#signOutButton');
+      assertTrue(!!signOutButton);
+      assertEquals('Sign out', signOutButton.textContent.trim());
+
+      toolbarProxy.callbackRouterRemote.setSignedInAccountCount(2);
+      await microtasksFinished();
+      assertEquals(
+          'Sign out of all accounts', signOutButton.textContent.trim());
+    });
+
     test('records account menu metrics', async () => {
       const metrics = fakeMetricsPrivate();
       assertEquals(
@@ -1621,6 +1708,54 @@ suite('TopToolbarTest', () => {
       assertEquals(
           2,
           metrics.count('ContextualTasks.WebUI.AccountMenuButton.Shown', true));
+    });
+  });
+
+  suite('Dogfood feedback', () => {
+    async function createTopToolbar(dogfoodFeedbackEnabled: boolean) {
+      loadTimeData.overrideValues({
+        contextualTasksDogfoodFeedbackEnabled: dogfoodFeedbackEnabled,
+      });
+      document.body.innerHTML = window.trustedTypes!.emptyHTML;
+      topToolbar = document.createElement('top-toolbar');
+      document.body.appendChild(topToolbar);
+      await microtasksFinished();
+    }
+
+    test('hides dogfood feedback button when disabled', async () => {
+      await createTopToolbar(/*dogfoodFeedbackEnabled=*/ false);
+
+      assertEquals(
+          null, topToolbar.shadowRoot.querySelector('#dogfoodFeedbackButton'));
+    });
+
+    test('shows dogfood feedback button when enabled', async () => {
+      await createTopToolbar(/*dogfoodFeedbackEnabled=*/ true);
+
+      const button = topToolbar.shadowRoot.querySelector<CrIconButtonElement>(
+          '#dogfoodFeedbackButton');
+      assertTrue(!!button);
+      assertEquals('Submit Contextual Tasks Dogfood Feedback', button.title);
+      assertEquals(
+          'Submit Contextual Tasks Dogfood Feedback',
+          button.getAttribute('aria-label'));
+      // Placed first in the action buttons, so the other buttons keep their
+      // positions.
+      const actionButtons =
+          topToolbar.shadowRoot.querySelector('.top-toolbar-action-buttons');
+      assertTrue(!!actionButtons);
+      assertEquals(button, actionButtons.firstElementChild);
+    });
+
+    test('dogfood feedback button opens feedback form', async () => {
+      await createTopToolbar(/*dogfoodFeedbackEnabled=*/ true);
+
+      const button = topToolbar.shadowRoot.querySelector<CrIconButtonElement>(
+          '#dogfoodFeedbackButton');
+      assertTrue(!!button);
+      button.click();
+      await toolbarProxy.handler.whenCalled('openDogfoodFeedback');
+      assertEquals(1, toolbarProxy.handler.getCallCount('openDogfoodFeedback'));
     });
   });
 });

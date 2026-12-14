@@ -5,16 +5,17 @@
 #ifndef CHROME_BROWSER_CONTEXTUAL_TASKS_SEARCH_JOURNEY_TAB_FEATURE_H_
 #define CHROME_BROWSER_CONTEXTUAL_TASKS_SEARCH_JOURNEY_TAB_FEATURE_H_
 
+#include <optional>
 #include <string>
 
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/time/time.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 
 class GURL;
-class TemplateURLService;
 
 namespace content {
 class NavigationHandle;
@@ -48,10 +49,35 @@ class SearchJourneyTabFeature : public content::WebContentsObserver {
   // now.
   bool CanRestoreJourneyInSidePanel() const;
 
+  // Returns the remaining TTL of this tab's restorable journey, or
+  // `std::nullopt` if the tab has no restorable journey.
+  std::optional<base::TimeDelta> GetRemainingJourneyTtl() const;
+
   // Opens the Contextual Tasks side panel next to this tab, restoring the AI
   // Overview of the journey whose Tab A is this tab as the first turn of an AI
   // Mode thread. Returns whether the side panel was opened.
   bool RestoreJourneyInSidePanel();
+
+  // Returns whether the contextual cue for this tab's journey should show: the
+  // journey can be restored in the side panel, the side panel isn't already
+  // open, and the journey's cue hasn't shown yet.
+  bool ShouldShowCue() const;
+
+  // Records that the contextual cue for this tab's journey has shown.
+  // `is_anchored_message` is true if the cue was shown as the expanded
+  // anchored message, or false if it was shown as the collapsed chip.
+  void OnCueShown(bool is_anchored_message);
+
+  // Records that the user clicked the collapsed chip of the contextual cue for
+  // this tab's journey.
+  void OnCueChipClicked();
+
+  // Records that the user dismissed the contextual cue for this tab's journey.
+  void OnCueDismissed();
+
+  // Records that the user opened the suggestions settings from the contextual
+  // cue for this tab's journey.
+  void OnCueSuggestionsSettingsOpened();
 
   // content::WebContentsObserver:
   void OnTextCopiedToClipboard(content::RenderFrameHost* render_frame_host,
@@ -73,7 +99,6 @@ class SearchJourneyTabFeature : public content::WebContentsObserver {
 
   const raw_ref<tabs::TabInterface> tab_;
   raw_ptr<SearchJourneyTracker> tracker_ = nullptr;
-  raw_ptr<TemplateURLService> template_url_service_ = nullptr;
   base::CallbackListSubscription will_discard_contents_subscription_;
   base::CallbackListSubscription did_activate_subscription_;
   base::CallbackListSubscription will_deactivate_subscription_;

@@ -42,7 +42,6 @@ BASE_DECLARE_FEATURE(kPageActionMenu);
 // launched ones.
 BASE_DECLARE_FEATURE(kGeminiKillSwitch);
 
-// TODO(crbug.com/494235953): Clean up when feature is enabled by default.
 // Returns true if the page action menu is enabled.
 bool IsPageActionMenuEnabled();
 
@@ -190,6 +189,14 @@ bool IsGeminiEligibilityAblationEnabled();
 
 // Feature flag for Gemini Live.
 BASE_DECLARE_FEATURE(kGeminiLive);
+
+// Feature flag to allow Gemini Live when `kIOSGeminiBottomSheetMigration` is
+// enabled. This is useful for running Gemini Live experiments excluding
+// `kIOSGeminiBottomSheetMigration` users, or experiments that combine
+// `kIOSGeminiBottomSheetMigration` and Gemini Live.
+BASE_DECLARE_FEATURE(kEnableGeminiLiveInBottomSheet);
+
+// Returns true if Gemini Live is enabled.
 bool IsGeminiLiveEnabled();
 
 // Parameter to skip the Gemini Live FRE intro.
@@ -259,6 +266,9 @@ bool ActorDisablesInputDuringActuation();
 
 // Feature flag controlling Actor origin gating.
 BASE_DECLARE_FEATURE(kActorOriginGating);
+
+// Returns true if Actor origin gating is enabled.
+bool IsActorOriginGatingEnabled();
 
 extern const char kActorOriginGatingExplicitParam[];
 extern const char kActorOriginGatingImplicitParam[];

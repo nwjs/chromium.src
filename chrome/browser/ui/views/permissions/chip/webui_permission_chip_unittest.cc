@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/views/permissions/chip/webui_permission_chip.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/memory/raw_ptr.h"
@@ -20,7 +21,9 @@
 #include "chrome/browser/ui/views/permissions/chip/webui_permission_dashboard.h"
 #include "chrome/browser/ui/views/toolbar/mock_webui_toolbar_control_delegate.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/browser_apis/ui_controllers/toolbar/toolbar_ui_api_data_model.mojom.h"
 #include "components/omnibox/browser/test_location_bar_model.h"
+#include "components/permissions/permission_uma_constants.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -93,10 +96,20 @@ class WebUIPermissionChipTest : public testing::Test {
         .WillByDefault(testing::Return(&dummy_view_));
   }
 
-  // Makes `location_bar_` return `browser` from GetBrowser(), without running
-  // Init() which needs a valid Browser.
+  // Makes `location_bar` return `browser` from `GetBrowser()`, without running
+  // `Init()` (or `WebUILocationBar`'s non-null browser constructor path, which
+  // requires `BrowserActions` on `browser`).
+  static void SetBrowser(WebUILocationBar& location_bar,
+                         BrowserWindowInterface* browser) {
+    location_bar.browser_ = browser;
+  }
+
   void SetBrowser(BrowserWindowInterface* browser) {
-    location_bar_->browser_ = browser;
+    SetBrowser(*location_bar_, browser);
+  }
+
+  static void InvalidateStateToken(WebUIPermissionChip& chip) {
+    chip.InvalidateStateToken();
   }
 
   content::BrowserTaskEnvironment browser_threads_{
@@ -186,6 +199,25 @@ TEST_F(WebUIPermissionChipTest, GetTextForTesting) {
   EXPECT_EQ(chip.GetTextForTesting(), message);
 }
 
+// Like Views' `LabelButton::SetText()`, `SetMessage()` resets the accessible
+// name to the message, so a name set by `SetAccessibilityName()` only lasts
+// until the next message. Otherwise the indicator chip's aria-label would go
+// stale when its text changes (e.g. camera -> camera and microphone) or when
+// the shared chip switches tabs.
+TEST_F(WebUIPermissionChipTest, SetMessageResetsAccessibilityName) {
+  WebUIPermissionChip chip(location_bar_.get(),
+                           PermissionChipView::kIndicatorChipElementId);
+  chip.SetMessage(u"Camera in use");
+  EXPECT_EQ(chip.GetState()->accessibility_name, u"Camera in use");
+
+  chip.SetAccessibilityName(u"This page is accessing your camera.");
+  EXPECT_EQ(chip.GetState()->accessibility_name,
+            u"This page is accessing your camera.");
+
+  chip.SetMessage(u"Camera & microphone in use");
+  EXPECT_EQ(chip.GetState()->accessibility_name, u"Camera & microphone in use");
+}
+
 TEST_F(WebUIPermissionChipTest, GetIsRequestForTesting) {
   WebUIPermissionChip chip(location_bar_.get(),
                            PermissionChipView::kPermissionRequestChipElementId);
@@ -204,6 +236,21 @@ TEST_F(WebUIPermissionChipTest, GetIsRequestForTesting) {
   EXPECT_FALSE(chip.GetIsRequestForTesting());
 }
 
+TEST_F(WebUIPermissionChipTest, SetUserDecision) {
+  WebUIPermissionChip chip(location_bar_.get(),
+                           PermissionChipView::kPermissionRequestChipElementId);
+  EXPECT_EQ(chip.GetState()->user_decision,
+            toolbar_ui_api::mojom::PermissionAction::kUnspecified);
+
+  chip.SetUserDecision(permissions::PermissionAction::GRANTED);
+  EXPECT_EQ(chip.GetState()->user_decision,
+            toolbar_ui_api::mojom::PermissionAction::kGranted);
+
+  chip.SetUserDecision(std::nullopt);
+  EXPECT_EQ(chip.GetState()->user_decision,
+            toolbar_ui_api::mojom::PermissionAction::kUnspecified);
+}
+
 TEST_F(WebUIPermissionChipTest, OnClickedIfCurrentDropsStaleTokens) {
   WebUIPermissionChip chip(location_bar_.get(),
                            PermissionChipView::kPermissionRequestChipElementId);
@@ -216,7 +263,7 @@ TEST_F(WebUIPermissionChipTest, OnClickedIfCurrentDropsStaleTokens) {
       }));
 
   const uint32_t stale_token = chip.state_token();
-  chip.InvalidateStateToken();
+  InvalidateStateToken(chip);
   ASSERT_NE(chip.state_token(), stale_token);
 
   EXPECT_FALSE(
@@ -460,4 +507,32 @@ TEST_F(WebUIPermissionChipTest, DashboardChipsAnchorToTheirOwnElements) {
   // The dashboard's anchor is used for page info, which opens from the
   // indicator chip.
   EXPECT_EQ(dashboard.GetAnchor().GetIfElement(), &indicator_chip_element);
+}
+
+TEST_F(WebUIPermissionChipTest,
+       GetAnchorReturnsNullWhenWindowFallbackDisabled) {
+  class NoFallbackWebUILocationBar : public WebUILocationBar {
+   public:
+    using WebUILocationBar::WebUILocationBar;
+    bool ShouldFallbackToWindowContentsAnchor() const override { return false; }
+    ui::ElementContext GetElementContext() const override {
+      return kTestContext;
+    }
+    ui::TrackedElement* GetAnchorOrNull() override { return nullptr; }
+  };
+
+  NoFallbackWebUILocationBar no_fallback_location_bar(nullptr, delegate_.get());
+  SetBrowser(no_fallback_location_bar, &mock_browser_);
+  EXPECT_FALSE(no_fallback_location_bar.CanAnnounceAlert());
+  EXPECT_TRUE(location_bar_->CanAnnounceAlert());
+
+  WebUIPermissionChip chip(&no_fallback_location_bar,
+                           PermissionChipView::kIndicatorChipElementId);
+
+  EXPECT_TRUE(chip.GetAnchor().IsNull());
+
+  ui::test::TestElement indicator_chip_element(
+      PermissionChipView::kIndicatorChipElementId, kTestContext);
+  indicator_chip_element.Show();
+  EXPECT_EQ(chip.GetAnchor().GetIfElement(), &indicator_chip_element);
 }

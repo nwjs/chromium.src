@@ -32,12 +32,9 @@ BASE_FEATURE(kAppStoreBillingDebug, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAllowJITInstallationWhenAppIconIsMissing,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kDelayNativePaymentAppScrimShow,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kDelayNativePaymentAppScrimShow, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kEnforceFullDelegation, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kGPayAppDynamicUpdate, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSecurePaymentConfirmationCredentialDiscoveryMode,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -76,12 +73,7 @@ BASE_FEATURE(kPaymentRequestRejectTooSmallWindows,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPaymentHandlerDialogUseInitiatorInUrlLoad,
-#if BUILDFLAG(IS_ANDROID)
-             base::FEATURE_DISABLED_BY_DEFAULT
-#else
-             base::FEATURE_ENABLED_BY_DEFAULT
-#endif
-);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPaymentHandlerHtmlHeadThemeColor,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -89,21 +81,28 @@ BASE_FEATURE(kPaymentHandlerHtmlHeadThemeColor,
 BASE_FEATURE(kPaymentRequestMandatoryPaymentAppUi,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kPaymentHandlerCameraAccessUx, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kPaymentHandlerCameraAccessUx, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPaymentHandlerDynamicCustomSize,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kSPCLocaleValidation, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kSPCLocaleValidation, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kThreeDSecureTelemetry, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kThreeDSecureTelemetryForIos, base::FEATURE_DISABLED_BY_DEFAULT);
 
-BASE_FEATURE(kPaymentHandlerModalDialogHost, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kPaymentRequestEnforceLNAWithClientSecurityState,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Used to control whether user-initiated browser reloads on non-error
+// documents reset the once-per-navigation activationless PaymentRequest.show()
+// allowance.
+BASE_FEATURE(kPaymentRequestResetActivationlessShowOnReload,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kPaymentHandlerPageInfoThemeColor,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace features
 }  // namespace payments

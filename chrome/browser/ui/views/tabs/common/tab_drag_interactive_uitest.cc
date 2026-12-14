@@ -2,7 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
 #include <string>
+#include <tuple>
 
 #include "base/functional/bind.h"
 #include "base/i18n/base_i18n_switches.h"
@@ -12,7 +14,6 @@
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
-#include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -40,6 +41,7 @@
 #include "ui/base/models/list_selection_model.h"
 #include "ui/base/ozone_buildflags.h"
 #include "ui/base/test/ui_controls.h"
+#include "ui/display/screen.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event.h"
 #include "ui/events/gesture_event_details.h"
@@ -56,6 +58,10 @@
 
 #if defined(USE_AURA)
 #include "ui/aura/env.h"
+#endif
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
 #endif
 
 namespace {
@@ -131,6 +137,18 @@ base::RepeatingCallback<bool()> GetDragActive() {
   return base::BindRepeating([]() { return TabDragController::IsActive(); });
 }
 
+BrowserWindowInterface& GetLatestBrowser() {
+  CHECK(!GlobalBrowserCollection::GetInstance()->IsEmpty());
+  BrowserWindowInterface* latest_browser = nullptr;
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&latest_browser](BrowserWindowInterface* browser) {
+        latest_browser = browser;
+        return true;
+      });
+  CHECK(latest_browser);
+  return *latest_browser;
+}
+
 }  // namespace
 
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSecondTab);
@@ -148,16 +166,29 @@ DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<PinnedURLs>,
 DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<int>,
                                     kScrollOffsetPoller);
 
-class TabDragTest
-    : public VerticalTabsInteractiveTestMixin<InteractiveBrowserTest>,
-      public testing::WithParamInterface<TabStripOrientation> {
+class TabDragTestBase
+    : public VerticalTabsInteractiveTestMixin<InteractiveBrowserTest> {
  public:
-  TabDragTest() = default;
-  ~TabDragTest() override = default;
+  TabDragTestBase() = default;
+  ~TabDragTestBase() override = default;
 
-  virtual TabStripOrientation orientation() const { return GetParam(); }
+  virtual TabStripOrientation orientation() const = 0;
+  virtual bool is_rtl() const = 0;
   bool is_horizontal() const {
     return orientation() == TabStripOrientation::kHorizontal;
+  }
+  int LeadingStep() const { return (is_horizontal() && is_rtl()) ? 1 : -1; }
+  int TrailingStep() const { return -LeadingStep(); }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    VerticalTabsInteractiveTestMixin<InteractiveBrowserTest>::SetUpCommandLine(
+        command_line);
+    if (is_rtl()) {
+      command_line->AppendSwitchASCII(::switches::kForceUIDirection,
+                                      ::switches::kForceDirectionRTL);
+      command_line->AppendSwitchASCII(::switches::kForceTextDirection,
+                                      ::switches::kForceDirectionRTL);
+    }
   }
 
   void SetUp() override {
@@ -190,25 +221,7 @@ class TabDragTest
     return enabled;
   }
 
-  const std::vector<base::test::FeatureRef> GetDisabledFeatures() override {
-    // TODO(crbug.com/452061489): Fix tests that fail when the WebUI Omnibox is
-    // enabled and then remove this.
-    return {omnibox::internal::kWebUIOmniboxPopup,
-            omnibox::internal::kWebUIOmniboxAimPopup};
-  }
-
  protected:
-  BrowserWindowInterface& GetLatestBrowser() {
-    CHECK(!GlobalBrowserCollection::GetInstance()->IsEmpty());
-    BrowserWindowInterface* latest_browser = nullptr;
-    GlobalBrowserCollection::GetInstance()->ForEach(
-        [&latest_browser](BrowserWindowInterface* browser) {
-          latest_browser = browser;
-          return true;
-        });
-    CHECK(latest_browser);
-    return *latest_browser;
-  }
 
   BrowserView& GetBrowserView() {
     BrowserView* browser_view =
@@ -230,6 +243,35 @@ class TabDragTest
     auto* region_view = GetTabStripRegionView();
     return region_view
                ? static_cast<TabStripView*>(region_view->GetTabStripView())
+               : nullptr;
+  }
+
+  UnpinnedTabContainerView* GetUnpinnedContainer() {
+    auto* region_view = GetTabStripRegionView();
+    return region_view ? region_view->GetUnpinnedTabsContainer() : nullptr;
+  }
+
+  TabGroupView* GetTabGroupViewAt(int group_index) {
+    TabStripModel* model = browser()->GetTabStripModel();
+    std::vector<tab_groups::TabGroupId> groups;
+    for (int i = 0; i < model->count(); ++i) {
+      std::optional<tab_groups::TabGroupId> group = model->GetTabGroupForTab(i);
+      if (group.has_value() && (groups.empty() || groups.back() != *group)) {
+        groups.push_back(*group);
+      }
+    }
+    if (static_cast<size_t>(group_index) >= groups.size()) {
+      return nullptr;
+    }
+    RootTabCollectionNode* root_node =
+        GetTabStripRegionView()->root_node_for_testing();
+    const TabGroup* tab_group =
+        model->group_model()->GetTabGroup(groups[group_index]);
+    return root_node && tab_group
+               ? views::AsViewClass<TabGroupView>(
+                     root_node
+                         ->GetNodeForHandle(tab_group->GetCollectionHandle())
+                         ->view())
                : nullptr;
   }
 
@@ -286,11 +328,39 @@ class TabDragTest
         RunScheduledLayout());
   }
 
+  auto StartDragTabByOffset(int from_tab_index, const gfx::Vector2d& offset) {
+    const char kTabToDragFrom[] = "Tab to drag";
+    return Steps(
+        Log("Start drag tab " + base::NumberToString(from_tab_index)),
+        NameTabViewAt(kTabToDragFrom, from_tab_index),
+        MoveMouseTo(kTabToDragFrom),
+        ClickMouse(ui_controls::LEFT, /*release=*/false),
+        MoveMouseTo(
+            kTabToDragFrom,
+            base::BindOnce(
+                [](gfx::Vector2d drag_offset, ui::TrackedElement* element) {
+                  return element->GetScreenBounds().CenterPoint() + drag_offset;
+                },
+                offset))
+            .SetMustRemainVisible(false),
+        RunScheduledLayout());
+  }
+
   auto PressEscAsync() {
     return Do([&]() {
       ASSERT_TRUE(ui_controls::SendKeyPress(
           GetLatestBrowser().GetWindow()->GetNativeWindow(), ui::VKEY_ESCAPE,
           false, false, false, false));
+    });
+  }
+
+  // TODO(crbug.com/582409410): Remove this once the remaining Windows nested
+  // run loop timer leak on mouse release is fixed (see crrev.com/c/7915696),
+  // and use ReleaseMouse() instead.
+  auto ReleaseMouseAsync() {
+    return Do([&]() {
+      ASSERT_TRUE(ui_controls::SendMouseEvents(
+          ui_controls::MouseButton::LEFT, ui_controls::MouseButtonState::UP));
     });
   }
 
@@ -330,7 +400,7 @@ class TabDragTest
 
   auto GetScrollOffset() {
     return base::BindRepeating(
-        [](TabDragTest* test) {
+        [](TabDragTestBase* test) {
           auto* scroll_view =
               test->GetTabStripView()->unpinned_tabs_scroll_view();
           const gfx::PointF offset = scroll_view->CurrentOffset();
@@ -347,9 +417,22 @@ class TabDragTest
                     }));
   }
 
+  views::View* GetDetachedTabView() {
+    BrowserWindowInterface& detached_browser = GetLatestBrowser();
+    auto* detached_browser_view =
+        BrowserView::GetBrowserViewForBrowser(&detached_browser);
+    views::test::RunScheduledLayout(detached_browser_view);
+    auto* region = views::AsViewClass<BaseTabStripRegionView>(
+        detached_browser_view->tab_strip_view());
+    return region->root_node_for_testing()
+        ->GetNodeForHandle(
+            detached_browser.GetTabStripModel()->GetTabAtIndex(0)->GetHandle())
+        ->view();
+  }
+
   auto WaitForDetachedWindowVisible() {
     return Steps(PollState(kDetachedWindowVisiblePoller,
-                           [this]() {
+                           []() {
                              BrowserWindowInterface& latest =
                                  GetLatestBrowser();
                              BrowserView* browser_view =
@@ -359,7 +442,13 @@ class TabDragTest
                                     !widget->IsMoveLoopSupported();
                            }),
                  WaitForState(kDetachedWindowVisiblePoller, true),
-                 StopObservingState(kDetachedWindowVisiblePoller));
+                 StopObservingState(kDetachedWindowVisiblePoller),
+                 // Move the mouse slightly so the move loop positions the
+                 // detached window on X11.
+                 MoveMouseTo(base::BindLambdaForTesting([]() {
+                   return display::Screen::Get()->GetCursorScreenPoint() +
+                          gfx::Vector2d(0, 10);
+                 })));
   }
 
   auto MoveMouseOutOfTabstrip() {
@@ -384,9 +473,221 @@ class TabDragTest
     });
   }
 
+  DraggedTabsContainer* GetHandlingDragContainer() {
+    DraggedTabsContainer* handling = nullptr;
+    if (GetUnpinnedContainer()->IsHandlingDrag()) {
+      handling = GetUnpinnedContainer();
+    }
+    TabStripModel* model = browser()->GetTabStripModel();
+    RootTabCollectionNode* root_node =
+        GetTabStripRegionView()->root_node_for_testing();
+    for (const tab_groups::TabGroupId& group_id :
+         model->group_model()->ListTabGroups()) {
+      const TabGroup* tab_group = model->group_model()->GetTabGroup(group_id);
+      auto* group_view =
+          root_node && tab_group
+              ? views::AsViewClass<TabGroupView>(
+                    root_node
+                        ->GetNodeForHandle(tab_group->GetCollectionHandle())
+                        ->view())
+              : nullptr;
+      if (group_view && group_view->IsHandlingDrag()) {
+        EXPECT_EQ(nullptr, handling);
+        handling = group_view;
+      }
+    }
+    return handling;
+  }
+
+  auto StartDragAtTab(int tab_index) {
+    return Do([this, tab_index]() {
+      views::View* tab_view = GetTabViewAt(tab_index);
+      ASSERT_NE(nullptr, tab_view);
+      current_mouse_pos_ = tab_view->GetBoundsInScreen().CenterPoint();
+      ASSERT_TRUE(mouse_util().PerformGestures(
+          views::test::InteractionTestUtilMouse::GestureParams(
+              GetBrowserView().GetNativeWindow()),
+          views::test::InteractionTestUtilMouse::MoveTo(current_mouse_pos_),
+          views::test::InteractionTestUtilMouse::MouseDown(ui_controls::LEFT)));
+      views::test::RunScheduledLayout(&GetBrowserView());
+    });
+  }
+
+  void StepDrag(int step) {
+    if (is_horizontal()) {
+      current_mouse_pos_.Offset(step, 0);
+    } else {
+      current_mouse_pos_.Offset(0, step);
+    }
+
+    ASSERT_TRUE(mouse_util().PerformGestures(
+        views::test::InteractionTestUtilMouse::GestureParams(
+            GetBrowserView().GetNativeWindow()),
+        views::test::InteractionTestUtilMouse::MoveTo(current_mouse_pos_)));
+    views::test::RunScheduledLayout(&GetBrowserView());
+  }
+
+  auto DragToContainerIncrementally(
+      base::RepeatingCallback<DraggedTabsContainer*()> get_target_container,
+      int step) {
+    return Do([this, get_target_container, step]() {
+      const gfx::Rect draggable_bounds =
+          GetTabStripRegionView()->GetTabStripDraggableBounds();
+      while (GetHandlingDragContainer() != get_target_container.Run()) {
+        StepDrag(step);
+        if (HasFatalFailure()) {
+          return;
+        }
+        ASSERT_TRUE(draggable_bounds.Contains(current_mouse_pos_))
+            << "Reached edge of draggable bounds without entering target "
+               "container";
+      }
+      // Keep dragging in order to verify that we don't immediately transition
+      // back to the initial container on the next drag update. This also
+      // verifies that there is more than just 1dp of space between two tab
+      // groups where dragged tabs are placed in the unpinned container.
+      for (int extra_steps = 0; extra_steps < 3; ++extra_steps) {
+        StepDrag(step);
+        if (HasFatalFailure()) {
+          return;
+        }
+        EXPECT_EQ(get_target_container.Run(), GetHandlingDragContainer());
+      }
+    });
+  }
+
+  void AddTabsUntilScrolling() {
+    auto* scroll_view = GetTabStripView()->unpinned_tabs_scroll_view();
+    while (!scroll_view->IsHorizontalContentOverflowing()) {
+      chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                       /*foreground=*/false);
+      views::test::RunScheduledLayout(&GetBrowserView());
+    }
+  }
+
+  void RemoveTabsUntilNotScrolling() {
+    auto* scroll_view = GetTabStripView()->unpinned_tabs_scroll_view();
+    TabStripModel* model = browser()->GetTabStripModel();
+    while (scroll_view->IsHorizontalContentOverflowing()) {
+      model->CloseWebContentsAt(model->count() - 1, TabCloseTypes::CLOSE_NONE);
+      views::test::RunScheduledLayout(&GetBrowserView());
+    }
+  }
+
+  auto SelectTabsInRange(int first_index, int last_index) {
+    return Do([this, first_index, last_index]() {
+      ui::ListSelectionModel selection;
+      // Keep `first_index` active so the middle tab in the range is selected
+      // but inactive (avoiding the centered close button on compressed active
+      // tabs when starting a drag from the middle tab's center).
+      selection.SetSelectedIndex(first_index);
+      for (int i = first_index; i <= last_index; ++i) {
+        selection.AddIndexToSelection(i);
+      }
+      browser()->GetTabStripModel()->SetSelectionFromModel(selection);
+      views::test::RunScheduledLayout(&GetBrowserView());
+    });
+  }
+
+  void TestDragOutOfAndIntoGroup() {
+#if BUILDFLAG(IS_OZONE)
+    if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+      GTEST_SKIP() << "Incremental dragging times out on Wayland Mutter";
+    }
+#endif
+
+    TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+    ASSERT_NE(nullptr, tab_strip_model);
+    const int leading_step = LeadingStep();
+    const int trailing_step = TrailingStep();
+
+    RunTestSequence(
+        AddInstrumentedTab(kSecondTab, GURL(chrome::kChromeUIBookmarksURL), 1),
+        AddTabsToNewGroup({0, 1}),
+        CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                    URLs({
+                        TabGroupURLs({
+                            url::kAboutBlankURL,
+                            chrome::kChromeUIBookmarksURL,
+                        }),
+                    })),
+        // Drag the first tab out of the leading edge of the group, then back
+        // in.
+        StartDragAtTab(0),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetUnpinnedContainer();
+            }),
+            leading_step),
+        CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                    URLs({
+                        url::kAboutBlankURL,
+                        TabGroupURLs({
+                            chrome::kChromeUIBookmarksURL,
+                        }),
+                    })),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetTabGroupViewAt(0);
+            }),
+            trailing_step),
+        CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                    URLs({
+                        TabGroupURLs({
+                            url::kAboutBlankURL,
+                            chrome::kChromeUIBookmarksURL,
+                        }),
+                    })),
+        ReleaseMouse(), PollState(kDragStatePoller, GetDragActive()),
+        WaitForState(kDragStatePoller, false),
+        StopObservingState(kDragStatePoller),
+
+        // Drag the second tab out of the trailing edge of the group, then back
+        // in.
+        StartDragAtTab(1),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetUnpinnedContainer();
+            }),
+            trailing_step),
+        CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                    URLs({
+                        TabGroupURLs({
+                            url::kAboutBlankURL,
+                        }),
+                        chrome::kChromeUIBookmarksURL,
+                    })),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetTabGroupViewAt(0);
+            }),
+            leading_step),
+        CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                    URLs({
+                        TabGroupURLs({
+                            url::kAboutBlankURL,
+                            chrome::kChromeUIBookmarksURL,
+                        }),
+                    })),
+        ReleaseMouse(), PollState(kDragStatePoller, GetDragActive()),
+        WaitForState(kDragStatePoller, false));
+  }
+
+  gfx::Point current_mouse_pos_;
+
   gfx::AnimationTestApi::RenderModeResetter disable_animation_ =
       gfx::AnimationTestApi::SetRichAnimationRenderMode(
           gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+};
+
+class TabDragTest : public TabDragTestBase,
+                    public testing::WithParamInterface<
+                        std::tuple<TabStripOrientation, bool>> {
+ public:
+  TabStripOrientation orientation() const override {
+    return std::get<0>(GetParam());
+  }
+  bool is_rtl() const override { return std::get<1>(GetParam()); }
 };
 
 IN_PROC_BROWSER_TEST_P(TabDragTest, DragWithinUnpinnedContainer) {
@@ -855,6 +1156,109 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DragOutOfGroup) {
       }));
 }
 
+IN_PROC_BROWSER_TEST_P(TabDragTest, DragOutOfAndIntoGroup) {
+  TestDragOutOfAndIntoGroup();
+}
+
+IN_PROC_BROWSER_TEST_P(TabDragTest, DragTabBetweenTwoGroups) {
+#if BUILDFLAG(IS_OZONE)
+  if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Incremental dragging times out on Wayland Mutter";
+  }
+#endif
+
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFourthTab);
+  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+  ASSERT_NE(nullptr, tab_strip_model);
+  RunTestSequence(
+      AddInstrumentedTab(kSecondTab, GURL(chrome::kChromeUIBookmarksURL), 1),
+      AddInstrumentedTab(kThirdTab, GURL(chrome::kChromeUISettingsURL), 2),
+      AddInstrumentedTab(kFourthTab, GURL(chrome::kChromeUIVersionURL), 3),
+      AddTabsToNewGroup({0, 1}), AddTabsToNewGroup({2, 3}),
+      CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                  URLs({
+                      TabGroupURLs({
+                          url::kAboutBlankURL,
+                          chrome::kChromeUIBookmarksURL,
+                      }),
+                      TabGroupURLs({
+                          chrome::kChromeUISettingsURL,
+                          chrome::kChromeUIVersionURL,
+                      }),
+                  })),
+      // Start dragging tab 1 inside Group 0 into the unpinned container between
+      // Group 0 and Group 1, then into Group 1.
+      StartDragAtTab(1),
+      DragToContainerIncrementally(
+          base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+            return GetUnpinnedContainer();
+          }),
+          TrailingStep()),
+      CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                  URLs({
+                      TabGroupURLs({
+                          url::kAboutBlankURL,
+                      }),
+                      chrome::kChromeUIBookmarksURL,
+                      TabGroupURLs({
+                          chrome::kChromeUISettingsURL,
+                          chrome::kChromeUIVersionURL,
+                      }),
+                  })),
+      DragToContainerIncrementally(
+          base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+            return GetTabGroupViewAt(1);
+          }),
+          TrailingStep()),
+      CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                  URLs({
+                      TabGroupURLs({
+                          url::kAboutBlankURL,
+                      }),
+                      TabGroupURLs({
+                          chrome::kChromeUIBookmarksURL,
+                          chrome::kChromeUISettingsURL,
+                          chrome::kChromeUIVersionURL,
+                      }),
+                  })),
+      // Drag tab 1 back out of Group 1 into the unpinned container between the
+      // two groups, and then back into Group 0.
+      DragToContainerIncrementally(
+          base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+            return GetUnpinnedContainer();
+          }),
+          LeadingStep()),
+      CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                  URLs({
+                      TabGroupURLs({
+                          url::kAboutBlankURL,
+                      }),
+                      chrome::kChromeUIBookmarksURL,
+                      TabGroupURLs({
+                          chrome::kChromeUISettingsURL,
+                          chrome::kChromeUIVersionURL,
+                      }),
+                  })),
+      DragToContainerIncrementally(
+          base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+            return GetTabGroupViewAt(0);
+          }),
+          LeadingStep()),
+      CheckResult([&]() { return GetTabOrder(tab_strip_model).Run(); },
+                  URLs({
+                      TabGroupURLs({
+                          url::kAboutBlankURL,
+                          chrome::kChromeUIBookmarksURL,
+                      }),
+                      TabGroupURLs({
+                          chrome::kChromeUISettingsURL,
+                          chrome::kChromeUIVersionURL,
+                      }),
+                  })),
+      ReleaseMouse(), PollState(kDragStatePoller, GetDragActive()),
+      WaitForState(kDragStatePoller, false));
+}
+
 IN_PROC_BROWSER_TEST_P(TabDragTest, DragMultiplePinnedTabsWithinContainer) {
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kFourthTab);
   TabStripModel* tab_strip_model = browser()->GetTabStripModel();
@@ -1184,35 +1588,38 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DragToScroll) {
       // does not hit the centered close button on the active tab in horizontal
       // mode.
       NameTabViewAt(kTabToDragName, 1), MoveMouseTo(kTabToDragName),
-      DragMouseTo(kScrollViewName,
-                  base::BindOnce(
-                      [](bool is_horizontal, ui::TrackedElement* element) {
-                        const gfx::Rect bounds = element->GetScreenBounds();
-                        return is_horizontal
-                                   ? gfx::Point(bounds.right() - 1,
-                                                bounds.CenterPoint().y())
-                                   : gfx::Point(bounds.CenterPoint().x(),
-                                                bounds.bottom() - 1);
-                      },
-                      is_horizontal()),
-                  /*release=*/false),
+      DragMouseTo(
+          kScrollViewName,
+          base::BindOnce(
+              [](bool is_horizontal, bool is_rtl, ui::TrackedElement* element) {
+                const gfx::Rect bounds = element->GetScreenBounds();
+                if (!is_horizontal) {
+                  return gfx::Point(bounds.CenterPoint().x(),
+                                    bounds.bottom() - 1);
+                }
+                return gfx::Point(is_rtl ? bounds.x() + 1 : bounds.right() - 1,
+                                  bounds.CenterPoint().y());
+              },
+              is_horizontal(), is_rtl()),
+          /*release=*/false),
 
       // Wait for scroll offset to increase.
       WaitForState(kScrollOffsetPoller, testing::Gt(0)),
 
       // Move mouse to the leading edge of the scroll view to trigger scrolling
       // back/up.
-      MoveMouseTo(kScrollViewName,
-                  base::BindOnce(
-                      [](bool is_horizontal, ui::TrackedElement* element) {
-                        const gfx::Rect bounds = element->GetScreenBounds();
-                        return is_horizontal
-                                   ? gfx::Point(bounds.x() + 1,
-                                                bounds.CenterPoint().y())
-                                   : gfx::Point(bounds.CenterPoint().x(),
-                                                bounds.y() + 1);
-                      },
-                      is_horizontal())),
+      MoveMouseTo(
+          kScrollViewName,
+          base::BindOnce(
+              [](bool is_horizontal, bool is_rtl, ui::TrackedElement* element) {
+                const gfx::Rect bounds = element->GetScreenBounds();
+                if (!is_horizontal) {
+                  return gfx::Point(bounds.CenterPoint().x(), bounds.y() + 1);
+                }
+                return gfx::Point(is_rtl ? bounds.right() - 1 : bounds.x() + 1,
+                                  bounds.CenterPoint().y());
+              },
+              is_horizontal(), is_rtl())),
 
       // Wait for scroll offset to decrease back to 0.
       WaitForState(kScrollOffsetPoller, 0),
@@ -1232,10 +1639,9 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DragToDetachIntoNewWindow) {
       WaitForDetachedWindowVisible(), ReleaseMouse(),
       WaitForState(kDragStatePoller, false),
       CheckResult(
-          [this]() { return GetLatestBrowser().GetTabStripModel()->count(); },
-          1),
+          []() { return GetLatestBrowser().GetTabStripModel()->count(); }, 1),
       CheckResult(
-          [this]() {
+          []() {
             return GetLatestBrowser()
                 .GetTabStripModel()
                 ->GetWebContentsAt(0)
@@ -1308,10 +1714,9 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DetachMultipleTabs) {
       WaitForDetachedWindowVisible(), ReleaseMouse(),
       WaitForState(kDragStatePoller, false),
       CheckResult(
-          [this]() { return GetLatestBrowser().GetTabStripModel()->count(); },
-          2),
+          []() { return GetLatestBrowser().GetTabStripModel()->count(); }, 2),
       CheckResult(
-          [this]() {
+          []() {
             return GetLatestBrowser()
                 .GetTabStripModel()
                 ->GetWebContentsAt(0)
@@ -1319,7 +1724,7 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DetachMultipleTabs) {
           },
           GURL(chrome::kChromeUIBookmarksURL)),
       CheckResult(
-          [this]() {
+          []() {
             return GetLatestBrowser()
                 .GetTabStripModel()
                 ->GetWebContentsAt(1)
@@ -1342,7 +1747,7 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DetachPinnedTab) {
       WaitForDetachedWindowVisible(), ReleaseMouse(),
       WaitForState(kDragStatePoller, false),
       CheckResult(
-          [this]() {
+          []() {
             return GetLatestBrowser()
                 .GetTabStripModel()
                 ->GetWebContentsAt(0)
@@ -1369,7 +1774,7 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DetachTabPreservesActiveTab) {
       NameTabViewAt("Tab to drag", 2), MoveMouseTo("Tab to drag"),
       ClickMouse(ui_controls::MouseButton::LEFT, /*release=*/false),
       MoveMouseOutOfTabstrip(), WaitForState(kBrowserCountPoller, 2u),
-      WaitForDetachedWindowVisible(), ReleaseMouse(),
+      WaitForDetachedWindowVisible(), ReleaseMouseAsync(),
       WaitForState(kDragStatePoller, false),
       CheckResult(
           [this]() { return browser()->GetTabStripModel()->active_index(); },
@@ -1380,14 +1785,16 @@ IN_PROC_BROWSER_TEST_P(TabDragTest, DetachTabPreservesActiveTab) {
 
 // TODO(crbug.com/490650365): Add regression test once detach tests are working.
 
-class VerticalTabDragTest : public TabDragTest {
+class VerticalTabDragTest : public TabDragTestBase,
+                            public testing::WithParamInterface<bool> {
  public:
   TabStripOrientation orientation() const override {
     return TabStripOrientation::kVertical;
   }
+  bool is_rtl() const override { return GetParam(); }
 };
 
-IN_PROC_BROWSER_TEST_F(VerticalTabDragTest, DragTabMaintainsHorizontalPadding) {
+IN_PROC_BROWSER_TEST_P(VerticalTabDragTest, DragTabMaintainsHorizontalPadding) {
   RunTestSequence(
       AddInstrumentedTab(kSecondTab, GURL(chrome::kChromeUIBookmarksURL), 1),
       StartDragBetweenTabs(1, 0), PollState(kDragStatePoller, GetDragActive()),
@@ -1403,7 +1810,7 @@ IN_PROC_BROWSER_TEST_F(VerticalTabDragTest, DragTabMaintainsHorizontalPadding) {
       ReleaseMouse(), WaitForState(kDragStatePoller, false));
 }
 
-IN_PROC_BROWSER_TEST_F(VerticalTabDragTest,
+IN_PROC_BROWSER_TEST_P(VerticalTabDragTest,
                        DragToDetachIntoNewWindowWithVerticalTabsState) {
   const int kInitialWidth = 250;
   RunTestSequence(
@@ -1432,81 +1839,15 @@ IN_PROC_BROWSER_TEST_F(VerticalTabDragTest,
       }));
 }
 
-class HorizontalTabDragTest : public InteractiveBrowserTest {
+class HorizontalTabDragTest : public TabDragTestBase,
+                              public testing::WithParamInterface<bool> {
  public:
-  HorizontalTabDragTest() {
-    // TODO(crbug.com/452061489): Fix tests that fail when the WebUI Omnibox is
-    // enabled and then remove this.
-    scoped_feature_list_.InitWithFeatures(
-        {tabs::kTabStripUnification},
-        {omnibox::internal::kWebUIOmniboxPopup,
-         omnibox::internal::kWebUIOmniboxAimPopup});
+  TabStripOrientation orientation() const override {
+    return TabStripOrientation::kHorizontal;
   }
-  ~HorizontalTabDragTest() override = default;
+  bool is_rtl() const override { return GetParam(); }
 
  protected:
-  BrowserView& GetBrowserView() {
-    BrowserView* browser_view =
-        BrowserView::GetBrowserViewForBrowser(browser());
-    CHECK(browser_view);
-    return *browser_view;
-  }
-
-  UnpinnedTabContainerView* GetUnpinnedContainer() {
-    auto* region = views::AsViewClass<BaseTabStripRegionView>(
-        GetBrowserView().tab_strip_view());
-    return region ? region->GetUnpinnedTabsContainer() : nullptr;
-  }
-
-  views::View* GetTabViewAt(int index) {
-    auto* region = views::AsViewClass<BaseTabStripRegionView>(
-        GetBrowserView().tab_strip_view());
-    if (!region || !region->root_node_for_testing()) {
-      return nullptr;
-    }
-    auto* tab = browser()->GetTabStripModel()->GetTabAtIndex(index);
-    auto* node =
-        region->root_node_for_testing()->GetNodeForHandle(tab->GetHandle());
-    return node ? node->view() : nullptr;
-  }
-
-  auto NameTabViewAt(std::string_view tab_name, int tab_index) {
-    return NameView(tab_name, base::BindLambdaForTesting([this, tab_index]() {
-                      return GetTabViewAt(tab_index);
-                    }));
-  }
-
-  auto StartDragBetweenTabs(int from_tab_index, int to_tab_index) {
-    const char kTabToDragFrom[] = "Tab to drag";
-    const char kTabToDragTo[] = "Tab to drag to";
-    return Steps(
-        Log("Start drag from " + base::NumberToString(from_tab_index) + " to " +
-            base::NumberToString(to_tab_index)),
-        NameTabViewAt(kTabToDragFrom, from_tab_index),
-        NameTabViewAt(kTabToDragTo, to_tab_index), MoveMouseTo(kTabToDragFrom),
-        ClickMouse(ui_controls::LEFT, /*release=*/false),
-        MoveMouseTo(kTabToDragTo),
-        Do([this]() { views::test::RunScheduledLayout(&GetBrowserView()); }));
-  }
-
-  auto StartDragTabByOffset(int from_tab_index, const gfx::Vector2d& offset) {
-    const char kTabToDragFrom[] = "Tab to drag";
-    return Steps(
-        Log("Start drag tab " + base::NumberToString(from_tab_index)),
-        NameTabViewAt(kTabToDragFrom, from_tab_index),
-        MoveMouseTo(kTabToDragFrom),
-        ClickMouse(ui_controls::LEFT, /*release=*/false),
-        MoveMouseTo(
-            kTabToDragFrom,
-            base::BindOnce(
-                [](gfx::Vector2d drag_offset, ui::TrackedElement* element) {
-                  const gfx::Rect bounds = element->GetScreenBounds();
-                  return bounds.CenterPoint() + drag_offset;
-                },
-                offset)),
-        Do([this]() { views::test::RunScheduledLayout(&GetBrowserView()); }));
-  }
-
   void DispatchGestureToView(views::View* view,
                              const ui::GestureEventDetails& details) {
     gfx::Point point_in_widget = view->GetLocalBounds().CenterPoint();
@@ -1516,14 +1857,232 @@ class HorizontalTabDragTest : public InteractiveBrowserTest {
     GetBrowserView().GetWidget()->OnGestureEvent(&event);
   }
 
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-  gfx::AnimationTestApi::RenderModeResetter disable_animation_ =
-      gfx::AnimationTestApi::SetRichAnimationRenderMode(
-          gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  auto ReleaseAndVerifyDetachedTabExpands(const gfx::Rect& initial_tab_bounds) {
+    return Steps(ReleaseMouseAsync(), WaitForState(kDragStatePoller, false),
+                 Do([this, &initial_tab_bounds]() {
+                   views::View* detached_tab = GetDetachedTabView();
+                   ASSERT_TRUE(detached_tab);
+
+                   // The tab expands to its standard width at the start of the
+                   // tab strip.
+                   EXPECT_EQ(detached_tab->bounds().x(), 0);
+                   EXPECT_GT(detached_tab->bounds().width(),
+                             initial_tab_bounds.width());
+                 }));
+  }
+
+  void TestDragMultipleCompressedTabsOutOfAndIntoGroup() {
+#if BUILDFLAG(IS_OZONE)
+    if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+      GTEST_SKIP() << "Incremental dragging times out on Wayland Mutter";
+    }
+#endif
+
+    TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+    ASSERT_NE(nullptr, tab_strip_model);
+    const int leading_step = LeadingStep();
+    const int trailing_step = TrailingStep();
+    std::optional<tab_groups::TabGroupId> group_id;
+    tabs::TabInterface* tab0 = nullptr;
+    tabs::TabInterface* tab1 = nullptr;
+    tabs::TabInterface* tab2 = nullptr;
+    tabs::TabInterface* tab3 = nullptr;
+
+    RunTestSequence(
+        Do([&]() {
+          AddTabsUntilScrolling();
+          group_id = tab_strip_model->AddToNewGroup({0, 1, 2, 3});
+          RemoveTabsUntilNotScrolling();
+          tab0 = tab_strip_model->GetTabAtIndex(0);
+          tab1 = tab_strip_model->GetTabAtIndex(1);
+          tab2 = tab_strip_model->GetTabAtIndex(2);
+          tab3 = tab_strip_model->GetTabAtIndex(3);
+        }),
+        // Drag the first 3 tabs to the left out of the group (using the middle
+        // tab), then back into the group.
+        SelectTabsInRange(0, 2), StartDragAtTab(1),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetUnpinnedContainer();
+            }),
+            /*step=*/leading_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(1, tab_strip_model->GetIndexOfTab(tab1));
+          EXPECT_EQ(2, tab_strip_model->GetIndexOfTab(tab2));
+          EXPECT_EQ(3, tab_strip_model->GetIndexOfTab(tab3));
+          EXPECT_EQ(std::nullopt, tab0->GetGroup());
+          EXPECT_EQ(std::nullopt, tab1->GetGroup());
+          EXPECT_EQ(std::nullopt, tab2->GetGroup());
+          EXPECT_EQ(group_id, tab3->GetGroup());
+        }),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetTabGroupViewAt(0);
+            }),
+            /*step=*/trailing_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(1, tab_strip_model->GetIndexOfTab(tab1));
+          EXPECT_EQ(2, tab_strip_model->GetIndexOfTab(tab2));
+          EXPECT_EQ(3, tab_strip_model->GetIndexOfTab(tab3));
+          EXPECT_EQ(group_id, tab0->GetGroup());
+          EXPECT_EQ(group_id, tab1->GetGroup());
+          EXPECT_EQ(group_id, tab2->GetGroup());
+          EXPECT_EQ(group_id, tab3->GetGroup());
+        }),
+        ReleaseMouse(), PollState(kDragStatePoller, GetDragActive()),
+        WaitForState(kDragStatePoller, false),
+        StopObservingState(kDragStatePoller),
+
+        // Drag the last 3 tabs to the right out of the group (using the middle
+        // tab), then back into the group.
+        SelectTabsInRange(1, 3), StartDragAtTab(2),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetUnpinnedContainer();
+            }),
+            /*step=*/trailing_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(group_id, tab0->GetGroup());
+          EXPECT_EQ(std::nullopt, tab1->GetGroup());
+          EXPECT_EQ(std::nullopt, tab2->GetGroup());
+          EXPECT_EQ(std::nullopt, tab3->GetGroup());
+        }),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetTabGroupViewAt(0);
+            }),
+            /*step=*/leading_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(1, tab_strip_model->GetIndexOfTab(tab1));
+          EXPECT_EQ(2, tab_strip_model->GetIndexOfTab(tab2));
+          EXPECT_EQ(3, tab_strip_model->GetIndexOfTab(tab3));
+          EXPECT_EQ(group_id, tab0->GetGroup());
+          EXPECT_EQ(group_id, tab1->GetGroup());
+          EXPECT_EQ(group_id, tab2->GetGroup());
+          EXPECT_EQ(group_id, tab3->GetGroup());
+        }),
+        ReleaseMouse(), PollState(kDragStatePoller, GetDragActive()),
+        WaitForState(kDragStatePoller, false));
+  }
+
+  void TestDragMultipleCompressedTabsBetweenTwoGroups() {
+#if BUILDFLAG(IS_OZONE)
+    if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+      GTEST_SKIP() << "Incremental dragging times out on Wayland Mutter";
+    }
+#endif
+
+    TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+    ASSERT_NE(nullptr, tab_strip_model);
+    const int leading_step = LeadingStep();
+    const int trailing_step = TrailingStep();
+    std::optional<tab_groups::TabGroupId> group0_id;
+    std::optional<tab_groups::TabGroupId> group1_id;
+    tabs::TabInterface* tab0 = nullptr;
+    tabs::TabInterface* tab1 = nullptr;
+    tabs::TabInterface* tab2 = nullptr;
+    tabs::TabInterface* tab3 = nullptr;
+    tabs::TabInterface* tab4 = nullptr;
+    tabs::TabInterface* tab5 = nullptr;
+
+    RunTestSequence(
+        Do([&]() {
+          AddTabsUntilScrolling();
+          group0_id = tab_strip_model->AddToNewGroup({0, 1, 2, 3});
+          group1_id = tab_strip_model->AddToNewGroup({4, 5});
+          RemoveTabsUntilNotScrolling();
+          tab0 = tab_strip_model->GetTabAtIndex(0);
+          tab1 = tab_strip_model->GetTabAtIndex(1);
+          tab2 = tab_strip_model->GetTabAtIndex(2);
+          tab3 = tab_strip_model->GetTabAtIndex(3);
+          tab4 = tab_strip_model->GetTabAtIndex(4);
+          tab5 = tab_strip_model->GetTabAtIndex(5);
+        }),
+        // Drag tabs 0, 1, 2 (using the middle tab 1) out of Group 0 into the
+        // unpinned space between Group 0 and Group 1, then into Group 1.
+        SelectTabsInRange(0, 2), StartDragAtTab(1),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetUnpinnedContainer();
+            }),
+            /*step=*/trailing_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab3));
+          EXPECT_EQ(1, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(2, tab_strip_model->GetIndexOfTab(tab1));
+          EXPECT_EQ(3, tab_strip_model->GetIndexOfTab(tab2));
+          EXPECT_EQ(4, tab_strip_model->GetIndexOfTab(tab4));
+          EXPECT_EQ(5, tab_strip_model->GetIndexOfTab(tab5));
+          EXPECT_EQ(group0_id, tab3->GetGroup());
+          EXPECT_EQ(std::nullopt, tab0->GetGroup());
+          EXPECT_EQ(std::nullopt, tab1->GetGroup());
+          EXPECT_EQ(std::nullopt, tab2->GetGroup());
+          EXPECT_EQ(group1_id, tab4->GetGroup());
+          EXPECT_EQ(group1_id, tab5->GetGroup());
+        }),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetTabGroupViewAt(1);
+            }),
+            /*step=*/trailing_step),
+        Do([&]() {
+          EXPECT_EQ(group0_id, tab3->GetGroup());
+          EXPECT_EQ(group1_id, tab0->GetGroup());
+          EXPECT_EQ(group1_id, tab1->GetGroup());
+          EXPECT_EQ(group1_id, tab2->GetGroup());
+          EXPECT_EQ(group1_id, tab4->GetGroup());
+          EXPECT_EQ(group1_id, tab5->GetGroup());
+        }),
+        // Drag tabs 0, 1, 2 back out of Group 1 into the unpinned space between
+        // the two groups, and then back into Group 0.
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetUnpinnedContainer();
+            }),
+            /*step=*/leading_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab3));
+          EXPECT_EQ(1, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(2, tab_strip_model->GetIndexOfTab(tab1));
+          EXPECT_EQ(3, tab_strip_model->GetIndexOfTab(tab2));
+          EXPECT_EQ(4, tab_strip_model->GetIndexOfTab(tab4));
+          EXPECT_EQ(5, tab_strip_model->GetIndexOfTab(tab5));
+          EXPECT_EQ(group0_id, tab3->GetGroup());
+          EXPECT_EQ(std::nullopt, tab0->GetGroup());
+          EXPECT_EQ(std::nullopt, tab1->GetGroup());
+          EXPECT_EQ(std::nullopt, tab2->GetGroup());
+          EXPECT_EQ(group1_id, tab4->GetGroup());
+          EXPECT_EQ(group1_id, tab5->GetGroup());
+        }),
+        DragToContainerIncrementally(
+            base::BindLambdaForTesting([this]() -> DraggedTabsContainer* {
+              return GetTabGroupViewAt(0);
+            }),
+            /*step=*/leading_step),
+        Do([&]() {
+          EXPECT_EQ(0, tab_strip_model->GetIndexOfTab(tab3));
+          EXPECT_EQ(1, tab_strip_model->GetIndexOfTab(tab0));
+          EXPECT_EQ(2, tab_strip_model->GetIndexOfTab(tab1));
+          EXPECT_EQ(3, tab_strip_model->GetIndexOfTab(tab2));
+          EXPECT_EQ(4, tab_strip_model->GetIndexOfTab(tab4));
+          EXPECT_EQ(5, tab_strip_model->GetIndexOfTab(tab5));
+          EXPECT_EQ(group0_id, tab3->GetGroup());
+          EXPECT_EQ(group0_id, tab0->GetGroup());
+          EXPECT_EQ(group0_id, tab1->GetGroup());
+          EXPECT_EQ(group0_id, tab2->GetGroup());
+          EXPECT_EQ(group1_id, tab4->GetGroup());
+          EXPECT_EQ(group1_id, tab5->GetGroup());
+        }),
+        ReleaseMouse(), PollState(kDragStatePoller, GetDragActive()),
+        WaitForState(kDragStatePoller, false));
+  }
 };
 
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest, DragMultipleCompressedTabs) {
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest, DragMultipleCompressedTabs) {
   int strip_collective_width = 0;
 
   RunTestSequence(
@@ -1550,7 +2109,9 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest, DragMultipleCompressedTabs) {
         views::View* tab1 = GetTabViewAt(1);
         views::View* tab3 = GetTabViewAt(3);
         ASSERT_TRUE(tab1 && tab3);
-        strip_collective_width = tab3->bounds().right() - tab1->bounds().x();
+        strip_collective_width =
+            std::max(tab1->bounds().right(), tab3->bounds().right()) -
+            std::min(tab1->bounds().x(), tab3->bounds().x());
       }),
       StartDragBetweenTabs(2, 0), PollState(kDragStatePoller, GetDragActive()),
       WaitForState(kDragStatePoller, true),
@@ -1565,7 +2126,128 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest, DragMultipleCompressedTabs) {
       ReleaseMouse(), WaitForState(kDragStatePoller, false));
 }
 
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest,
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
+                       DetachCompressedTabPreservesBoundsDuringDrag) {
+  gfx::Rect initial_tab_bounds;
+
+  RunTestSequence(
+      Do([this]() {
+        for (int i = 0; i < 11; ++i) {
+          chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                           /*foreground=*/false);
+        }
+        views::test::RunScheduledLayout(&GetBrowserView());
+      }),
+      Do([&]() {
+        views::View* tab5 = GetTabViewAt(5);
+        ASSERT_TRUE(tab5);
+        initial_tab_bounds = tab5->bounds();
+        EXPECT_GT(initial_tab_bounds.x(), 0);
+      }),
+      PollState(kBrowserCountPoller, GetBrowserCount()),
+      PollState(kDragStatePoller, GetDragActive()),
+      StartDragTabByOffset(5, gfx::Vector2d(is_rtl() ? -15 : 15, 0)),
+      WaitForState(kDragStatePoller, true), MoveMouseOutOfTabstrip(),
+      WaitForState(kBrowserCountPoller, 2u), WaitForDetachedWindowVisible(),
+      Do([&]() {
+        views::View* detached_tab = GetDetachedTabView();
+        ASSERT_TRUE(detached_tab);
+
+        // Preserves compressed tab width while dragging in the detached window.
+        // Matches legacy
+        // DetachToBrowserTabDragControllerTest.DetachToOwnWindow.
+        EXPECT_EQ(detached_tab->bounds().width(), initial_tab_bounds.width());
+
+        // Preserves the horizontal drag offset (+15px leading offset from drag
+        // start). Matches legacy
+        // TabStripTest.RelayoutAfterDraggedTabBoundsUpdate.
+        EXPECT_EQ(detached_tab->bounds().x(), initial_tab_bounds.x() + 15);
+
+        // The cursor remains anchored directly over the tab.
+        bool check_screen_bounds =
+            detached_tab->GetWidget()->IsMoveLoopSupported();
+#if BUILDFLAG(IS_OZONE)
+        check_screen_bounds &= !ui::OzonePlatform::RunningOnWaylandForTest() &&
+                               !ui::OzonePlatform::RunningOnX11ForTest();
+#endif
+        if (check_screen_bounds) {
+          EXPECT_TRUE(detached_tab->GetBoundsInScreen().Contains(
+              display::Screen::Get()->GetCursorScreenPoint()));
+        }
+      }),
+      ReleaseAndVerifyDetachedTabExpands(initial_tab_bounds));
+}
+
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
+                       DetachTabPastTrailingEdgeStartsAtZero) {
+#if BUILDFLAG(IS_OZONE)
+  // Wayland clients do not receive global coordinates outside surfaces and
+  // exit via a synthesized vertical detach on wl_data_device.leave even when
+  // window move loops (xdg_toplevel_drag_v1) are supported.
+  if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Wayland cannot track horizontal offsets past window edge";
+  }
+#endif
+  // System DnD cannot track horizontal offsets past the trailing edge of the
+  // window, exiting via a synthesized vertical detach instead. This is
+  // consistent with the legacy horizontal tab strip behavior.
+  if (!GetBrowserView().GetWidget()->IsMoveLoopSupported()) {
+    GTEST_SKIP() << "Not relevant for fallback tab dragging";
+  }
+
+  gfx::Rect initial_tab_bounds;
+
+  RunTestSequence(
+      Do([this]() {
+        for (int i = 0; i < 11; ++i) {
+          chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                           /*foreground=*/false);
+        }
+        views::test::RunScheduledLayout(&GetBrowserView());
+      }),
+      Do([&]() {
+        views::View* tab0 = GetTabViewAt(0);
+        ASSERT_TRUE(tab0);
+        initial_tab_bounds = tab0->bounds();
+      }),
+      PollState(kBrowserCountPoller, GetBrowserCount()),
+      PollState(kDragStatePoller, GetDragActive()),
+      // Move 15px toward the trailing edge to cross the drag threshold and
+      // start dragging.
+      StartDragTabByOffset(0, gfx::Vector2d(is_rtl() ? -15 : 15, 0)),
+      WaitForState(kDragStatePoller, true),
+      // Drag past the trailing edge of the browser view to detach
+      // horizontally.
+      MoveMouseTo(base::BindLambdaForTesting([this]() {
+        const gfx::Rect window_bounds = GetBrowserView().GetBoundsInScreen();
+        return gfx::Point(
+            is_rtl() ? window_bounds.x() - 50 : window_bounds.right() + 50,
+            window_bounds.y() + 20);
+      })),
+      WaitForState(kBrowserCountPoller, 2u), WaitForDetachedWindowVisible(),
+      Do([&]() {
+        views::View* detached_tab = GetDetachedTabView();
+        ASSERT_TRUE(detached_tab);
+
+        // Tabs detached horizontally start at the beginning of the tab strip.
+        // Matches legacy TabDragController::GetTabOffsetForDetachedWindow.
+        EXPECT_EQ(detached_tab->bounds().x(), 0);
+        EXPECT_EQ(detached_tab->bounds().width(), initial_tab_bounds.width());
+        bool check_screen_bounds =
+            detached_tab->GetWidget()->IsMoveLoopSupported();
+#if BUILDFLAG(IS_OZONE)
+        check_screen_bounds &= !ui::OzonePlatform::RunningOnWaylandForTest() &&
+                               !ui::OzonePlatform::RunningOnX11ForTest();
+#endif
+        if (check_screen_bounds) {
+          EXPECT_TRUE(detached_tab->GetBoundsInScreen().Contains(
+              display::Screen::Get()->GetCursorScreenPoint()));
+        }
+      }),
+      ReleaseAndVerifyDetachedTabExpands(initial_tab_bounds));
+}
+
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
                        GestureScrollEndWithoutDragDoesNotSynthesizeTapOnTab) {
   TabStripModel* tab_strip_model = browser()->GetTabStripModel();
   ASSERT_NE(nullptr, tab_strip_model);
@@ -1611,7 +2293,7 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest,
   EXPECT_EQ(0, tab_strip_model->active_index());
 }
 
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest,
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
                        GestureEndWithoutDragDoesNotToggleTabGroupHeader) {
   TabStripModel* tab_strip_model = browser()->GetTabStripModel();
   ASSERT_NE(nullptr, tab_strip_model);
@@ -1622,10 +2304,8 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest,
   views::test::RunScheduledLayout(&GetBrowserView());
   ASSERT_FALSE(tab_strip_model->IsGroupCollapsed(group_id));
 
-  auto* group_view = views::AsViewClass<TabGroupView>(
-      GetBrowserView().tab_strip_view()->GetTabGroupAnchorView(group_id));
-  ASSERT_NE(nullptr, group_view);
-  views::View* group_header = group_view->group_header();
+  views::View* group_header =
+      GetBrowserView().tab_strip_view()->GetTabGroupAnchorView(group_id);
   ASSERT_NE(nullptr, group_header);
 
   // A long press that ends without dragging (or where kGestureLongTap is
@@ -1661,7 +2341,7 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest,
             tab_strip_model->IsGroupCollapsed(group_id));
 }
 
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest, DragPinnedTab) {
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest, DragPinnedTab) {
   RunTestSequence(Do([this]() {
                     chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
                                      /*foreground=*/false);
@@ -1671,7 +2351,8 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest, DragPinnedTab) {
                     browser()->GetTabStripModel()->SetTabPinned(1, true);
                     views::test::RunScheduledLayout(&GetBrowserView());
                   }),
-                  StartDragTabByOffset(0, gfx::Vector2d(15, 0)),
+                  StartDragTabByOffset(0,
+                                       gfx::Vector2d(is_rtl() ? -15 : 15, 0)),
                   PollState(kDragStatePoller, GetDragActive()),
                   WaitForState(kDragStatePoller, true), Do([this]() {
                     auto* region = views::AsViewClass<BaseTabStripRegionView>(
@@ -1692,65 +2373,23 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragTest, DragPinnedTab) {
                   ReleaseMouse(), WaitForState(kDragStatePoller, false));
 }
 
-class HorizontalTabDragRTLTest : public HorizontalTabDragTest {
- public:
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    HorizontalTabDragTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitchASCII(::switches::kForceUIDirection,
-                                    ::switches::kForceDirectionRTL);
-    command_line->AppendSwitchASCII(::switches::kForceTextDirection,
-                                    ::switches::kForceDirectionRTL);
-  }
-};
-
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragRTLTest, DragMultipleCompressedTabs) {
-  int strip_collective_width = 0;
-
-  RunTestSequence(
-      // Add tabs until they are compressed.
-      Do([this]() {
-        for (int i = 0; i < 11; ++i) {
-          chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
-                           /*foreground=*/false);
-        }
-        views::test::RunScheduledLayout(&GetBrowserView());
-      }),
-      // Select multiple contiguous tabs.
-      Do([this]() {
-        ui::ListSelectionModel selection;
-        selection.SetSelectedIndex(2);
-        selection.AddIndexToSelection(1);
-        selection.AddIndexToSelection(2);
-        selection.AddIndexToSelection(3);
-        browser()->GetTabStripModel()->SetSelectionFromModel(selection);
-        views::test::RunScheduledLayout(&GetBrowserView());
-      }),
-      // Record the collective width of the selected tabs in the tab strip.
-      Do([&]() {
-        views::View* tab1 = GetTabViewAt(1);
-        views::View* tab3 = GetTabViewAt(3);
-        ASSERT_TRUE(tab1 && tab3);
-        strip_collective_width = tab3->bounds().right() - tab1->bounds().x();
-      }),
-      StartDragBetweenTabs(2, 0), PollState(kDragStatePoller, GetDragActive()),
-      WaitForState(kDragStatePoller, true),
-      // Verify the collective width in the drag view matches the tab strip.
-      Do([&]() {
-        auto* unpinned_container = GetUnpinnedContainer();
-        ASSERT_TRUE(unpinned_container);
-        ASSERT_TRUE(unpinned_container->IsHandlingDrag());
-        EXPECT_EQ(unpinned_container->GetDraggingViewsBounds().width(),
-                  strip_collective_width);
-      }),
-      ReleaseMouse(), WaitForState(kDragStatePoller, false));
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
+                       DragMultipleCompressedTabsOutOfAndIntoGroup) {
+  TestDragMultipleCompressedTabsOutOfAndIntoGroup();
 }
 
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragRTLTest, DragTabReordersInRTL) {
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
+                       DragMultipleCompressedTabsBetweenTwoGroups) {
+  TestDragMultipleCompressedTabsBetweenTwoGroups();
+}
+
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest, DragTabReorders) {
   tabs::TabInterface* original_tab_0 = nullptr;
   tabs::TabInterface* original_tab_1 = nullptr;
+  tabs::TabInterface* original_tab_2 = nullptr;
 
   RunTestSequence(
-      Do([this, &original_tab_0, &original_tab_1]() {
+      Do([this, &original_tab_0, &original_tab_1, &original_tab_2]() {
         chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
                          /*foreground=*/false);
         chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
@@ -1758,78 +2397,127 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabDragRTLTest, DragTabReordersInRTL) {
         views::test::RunScheduledLayout(&GetBrowserView());
         original_tab_0 = browser()->GetTabStripModel()->GetTabAtIndex(0);
         original_tab_1 = browser()->GetTabStripModel()->GetTabAtIndex(1);
+        original_tab_2 = browser()->GetTabStripModel()->GetTabAtIndex(2);
       }),
       StartDragBetweenTabs(0, 1), PollState(kDragStatePoller, GetDragActive()),
       WaitForState(kDragStatePoller, true), Do([this, &original_tab_0]() {
-        // While dragging Tab 0 over Tab 1 in RTL, the model should reorder
-        // and show Tab 0 moved to index 1.
+        // While dragging Tab 0 over Tab 1, the model should reorder and show
+        // Tab 0 moved to index 1.
         EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_0),
                   1);
       }),
       ReleaseMouse(), WaitForState(kDragStatePoller, false),
-      Do([this, &original_tab_0, &original_tab_1]() {
+      StopObservingState(kDragStatePoller),
+      Do([this, &original_tab_0, &original_tab_1, &original_tab_2]() {
         EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_0),
                   1);
         EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_1),
                   0);
+        EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_2),
+                  2);
+      }),
+      StartDragBetweenTabs(2, 1), PollState(kDragStatePoller, GetDragActive()),
+      WaitForState(kDragStatePoller, true), Do([this, &original_tab_2]() {
+        EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_2),
+                  1);
+      }),
+      ReleaseMouse(), WaitForState(kDragStatePoller, false),
+      Do([this, &original_tab_0, &original_tab_1, &original_tab_2]() {
+        EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_1),
+                  0);
+        EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_2),
+                  1);
+        EXPECT_EQ(browser()->GetTabStripModel()->GetIndexOfTab(original_tab_0),
+                  2);
       }));
 }
 
-IN_PROC_BROWSER_TEST_F(HorizontalTabDragRTLTest, DragPinnedTab) {
-  RunTestSequence(Do([this]() {
-                    chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
-                                     /*foreground=*/false);
-                    chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
-                                     /*foreground=*/false);
-                    browser()->GetTabStripModel()->SetTabPinned(0, true);
-                    browser()->GetTabStripModel()->SetTabPinned(1, true);
-                    views::test::RunScheduledLayout(&GetBrowserView());
-                  }),
-                  StartDragTabByOffset(0, gfx::Vector2d(-15, 0)),
-                  PollState(kDragStatePoller, GetDragActive()),
-                  WaitForState(kDragStatePoller, true), Do([this]() {
-                    auto* region = views::AsViewClass<BaseTabStripRegionView>(
-                        GetBrowserView().tab_strip_view());
-                    views::View* pinned_container =
-                        region ? region->GetPinnedTabsContainer() : nullptr;
-                    ASSERT_TRUE(pinned_container);
-                    views::View* tab0 = GetTabViewAt(0);
-                    views::View* tab1 = GetTabViewAt(1);
-                    ASSERT_TRUE(tab0 && tab1);
-                    EXPECT_TRUE(tab0->GetVisible());
-                    EXPECT_TRUE(tab1->GetVisible());
-                    EXPECT_TRUE(pinned_container->GetBoundsInScreen().Contains(
-                        tab0->GetBoundsInScreen()));
-                    EXPECT_TRUE(pinned_container->GetBoundsInScreen().Contains(
-                        tab1->GetBoundsInScreen()));
-                  }),
-                  ReleaseMouse(), WaitForState(kDragStatePoller, false));
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
+                       DetachPinnedTabPreservesBoundsDuringDrag) {
+  gfx::Rect initial_tab_bounds;
+
+  RunTestSequence(
+      Do([this]() {
+        chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                         /*foreground=*/false);
+        chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                         /*foreground=*/false);
+        browser()->GetTabStripModel()->SetTabPinned(0, true);
+        browser()->GetTabStripModel()->SetTabPinned(1, true);
+        views::test::RunScheduledLayout(&GetBrowserView());
+      }),
+      Do([&]() {
+        views::View* tab1 = GetTabViewAt(1);
+        ASSERT_TRUE(tab1);
+        initial_tab_bounds = tab1->bounds();
+        EXPECT_GT(initial_tab_bounds.x(), 0);
+      }),
+      PollState(kBrowserCountPoller, GetBrowserCount()),
+      PollState(kDragStatePoller, GetDragActive()),
+      StartDragTabByOffset(1, gfx::Vector2d(0, 100)),
+      WaitForState(kBrowserCountPoller, 2u), WaitForDetachedWindowVisible(),
+      Do([&]() {
+        views::View* detached_tab = GetDetachedTabView();
+        ASSERT_TRUE(detached_tab);
+
+        // Preserves the pinned tab's relative X offset during drag.
+        EXPECT_EQ(detached_tab->bounds().x(), initial_tab_bounds.x());
+        EXPECT_EQ(detached_tab->bounds().width(), initial_tab_bounds.width());
+
+        // The cursor remains anchored directly over the pinned tab.
+        bool check_screen_bounds =
+            detached_tab->GetWidget()->IsMoveLoopSupported();
+#if BUILDFLAG(IS_OZONE)
+        check_screen_bounds &= !ui::OzonePlatform::RunningOnWaylandForTest() &&
+                               !ui::OzonePlatform::RunningOnX11ForTest();
+#endif
+        if (check_screen_bounds) {
+          EXPECT_TRUE(detached_tab->GetBoundsInScreen().Contains(
+              display::Screen::Get()->GetCursorScreenPoint()));
+        }
+      }),
+      ReleaseMouseAsync(), WaitForState(kDragStatePoller, false));
 }
+
+namespace {
+
+std::string TabDragTestParamName(
+    const testing::TestParamInfo<std::tuple<TabStripOrientation, bool>>& info) {
+  const std::string orientation =
+      std::get<0>(info.param) == TabStripOrientation::kVertical ? "Vertical"
+                                                                : "Horizontal";
+  const std::string direction = std::get<1>(info.param) ? "RTL" : "LTR";
+  return orientation + "_" + direction;
+}
+
+std::string DirectionParamName(const testing::TestParamInfo<bool>& info) {
+  return info.param ? "RTL" : "LTR";
+}
+
+}  // namespace
 
 INSTANTIATE_TEST_SUITE_P(
     All,
     TabDragTest,
-    testing::Values(TabStripOrientation::kVertical,
-                    TabStripOrientation::kHorizontal),
-    [](const testing::TestParamInfo<TabStripOrientation>& info) {
-      switch (info.param) {
-        case TabStripOrientation::kVertical:
-          return "Vertical";
-        case TabStripOrientation::kHorizontal:
-          return "Horizontal";
-      }
-    });
+    testing::Combine(testing::Values(TabStripOrientation::kVertical,
+                                     TabStripOrientation::kHorizontal),
+                     testing::Bool()),
+    TabDragTestParamName);
 
 INSTANTIATE_TEST_SUITE_P(
     All,
     TabDragFocusModeTest,
-    testing::Values(TabStripOrientation::kVertical,
-                    TabStripOrientation::kHorizontal),
-    [](const testing::TestParamInfo<TabStripOrientation>& info) {
-      switch (info.param) {
-        case TabStripOrientation::kVertical:
-          return "Vertical";
-        case TabStripOrientation::kHorizontal:
-          return "Horizontal";
-      }
-    });
+    testing::Combine(testing::Values(TabStripOrientation::kVertical,
+                                     TabStripOrientation::kHorizontal),
+                     testing::Bool()),
+    TabDragTestParamName);
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         VerticalTabDragTest,
+                         testing::Bool(),
+                         DirectionParamName);
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         HorizontalTabDragTest,
+                         testing::Bool(),
+                         DirectionParamName);

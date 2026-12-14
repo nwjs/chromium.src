@@ -368,6 +368,8 @@ bool IsGeminiEligibilityAblationEnabled() {
 
 BASE_FEATURE(kGeminiLive, base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kEnableGeminiLiveInBottomSheet, base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE_PARAM(bool,
                    kGeminiLiveSkipIntro,
                    &kGeminiLive,
@@ -382,6 +384,12 @@ BASE_FEATURE_PARAM(bool,
 
 bool IsGeminiLiveEnabled() {
   if (!IsPageActionMenuEnabled()) {
+    return false;
+  }
+  // Disable live for users with IOSGeminiBottomSheetMigration unless
+  // explicitly enabled.
+  if (IsIOSGeminiBottomSheetMigrationEnabled() &&
+      !base::FeatureList::IsEnabled(kEnableGeminiLiveInBottomSheet)) {
     return false;
   }
   return base::FeatureList::IsEnabled(kGeminiLive);
@@ -573,6 +581,10 @@ bool ActorDisablesInputDuringActuation() {
 
 BASE_FEATURE(kActorOriginGating, base::FEATURE_DISABLED_BY_DEFAULT);
 
+bool IsActorOriginGatingEnabled() {
+  return base::FeatureList::IsEnabled(kActorOriginGating);
+}
+
 const char kActorOriginGatingExplicitParam[] = "gate_explicit_navigation";
 const char kActorOriginGatingImplicitParam[] = "gate_implicit_navigation";
 
@@ -589,12 +601,12 @@ BASE_FEATURE_PARAM(bool,
                    true);  // Default to true when kActorOriginGating is enabled
 
 bool IsActorOriginGatingForExplicitNavigationEnabled() {
-  return base::FeatureList::IsEnabled(kActorOriginGating) &&
+  return IsActorOriginGatingEnabled() &&
          kActorOriginGatingExplicitFeatureParam.Get();
 }
 
 bool IsActorOriginGatingForImplicitNavigationEnabled() {
-  return base::FeatureList::IsEnabled(kActorOriginGating) &&
+  return IsActorOriginGatingEnabled() &&
          kActorOriginGatingImplicitFeatureParam.Get();
 }
 

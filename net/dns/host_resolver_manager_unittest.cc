@@ -22,6 +22,7 @@
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/metrics/field_trial.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/rand_util.h"
 #include "base/run_loop.h"
@@ -36,6 +37,7 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_clock.h"
 #include "base/test/test_mock_time_task_runner.h"
@@ -518,6 +520,11 @@ void HostResolverManagerTest::CreateResolverWithOptionsAndParams(
 size_t HostResolverManagerTest::num_running_dispatcher_jobs() const {
   DCHECK(resolver_.get());
   return resolver_->num_running_dispatcher_jobs_for_tests();
+}
+
+size_t HostResolverManagerTest::num_queued_dispatcher_jobs() const {
+  DCHECK(resolver_.get());
+  return resolver_->num_queued_dispatcher_jobs_for_tests();
 }
 
 void HostResolverManagerTest::set_allow_fallback_to_systemtask(
@@ -7929,6 +7936,99 @@ TEST_F(HostResolverManagerDnsTest, UnspecEmptyFallback) {
                   testing::ElementsAre(CreateExpected("192.168.0.1", 80)))));
 }
 
+// Regression test for crbug.com/583274916. Raising the priority of a queued Job
+// can make PrioritizedDispatcher::ChangePriority() start the Job synchronously.
+// If the started DnsTask needs another transaction slot, Job::Start() re-queues
+// the Job for that slot. The Job must keep tracking that queue entry, so that
+// it is cancelled when the Job no longer needs it, instead of being left in the
+// dispatcher pointing at a destroyed Job.
+TEST_F(HostResolverManagerDnsTest,
+       ChangePriorityStartingJobKeepsTrackOfRequeuedTransaction) {
+  // Per-priority limits only come from the "HostResolverDispatch" field trial.
+  // Reserve 1 slot for MEDIUM out of 2 total, so that LOW (and lower) can run
+  // 1 job slot while MEDIUM and HIGHEST can run 2. Use a fresh FieldTrialList
+  // so that the trial does not leak into other tests.
+  AddScopedFeatureList().InitWithEmptyFeatureAndFieldTrialLists();
+  ASSERT_TRUE(base::FieldTrialList::CreateFieldTrial("HostResolverDispatch",
+                                                     "0:0:0:0:1:0:2"));
+  HostResolver::ManagerOptions options = DefaultOptions();
+  options.max_concurrent_resolves =
+      HostResolver::ManagerOptions::kDefaultParallelism;
+  CreateResolverWithOptionsAndParams(std::move(options), DefaultParams(proc_),
+                                     /*ipv6_reachable=*/true);
+  set_allow_fallback_to_systemtask(false);
+
+  // Each host needs an A and an AAAA transaction, i.e. two job slots.
+  // "promoted" resolves without delay; the others wait until
+  // CompleteDelayedTransactions().
+  MockDnsClientRuleList rules;
+  for (const char* host : {"promoted", "low", "highest"}) {
+    const bool delay = std::string_view(host) != "promoted";
+    AddDnsRule(&rules, host, dns_protocol::kTypeA, IPAddress::IPv4Localhost(),
+               delay);
+    AddDnsRule(&rules, host, dns_protocol::kTypeAAAA,
+               IPAddress::IPv6Localhost(), delay);
+  }
+  UseMockDnsClient(CreateValidDnsConfig(), std::move(rules));
+
+  auto create_request = [&](std::string_view host, RequestPriority priority) {
+    HostResolver::ResolveHostParameters params;
+    params.initial_priority = priority;
+    return std::make_unique<ResolveHostResponseHelper>(resolver_->CreateRequest(
+        HostPortPair(host, 80), NetworkAnonymizationKey(),
+        handles::kInvalidNetworkHandle, NetLogWithSource(), params,
+        resolve_context_.get()));
+  };
+
+  // "low" takes the only LOW slot. Its second transaction is queued at LOW.
+  auto low_response = create_request("low", LOW);
+  EXPECT_EQ(1u, num_running_dispatcher_jobs());
+  EXPECT_EQ(1u, num_queued_dispatcher_jobs());
+
+  // "promoted" is queued at LOW.
+  auto promoted_low_response = create_request("promoted", LOW);
+  EXPECT_EQ(1u, num_running_dispatcher_jobs());
+  EXPECT_EQ(2u, num_queued_dispatcher_jobs());
+
+  // A MEDIUM request raises the priority of the "promoted" Job, so
+  // ChangePriority() starts it in the spare MEDIUM slot. Starting it re-queues
+  // the Job at MEDIUM for its second transaction.
+  auto promoted_medium_response = create_request("promoted", MEDIUM);
+  EXPECT_EQ(2u, num_running_dispatcher_jobs());
+  EXPECT_EQ(2u, num_queued_dispatcher_jobs());
+
+  // "highest" is queued at HIGHEST, so it gets the next free slot.
+  auto highest_response = create_request("highest", HIGHEST);
+  EXPECT_EQ(2u, num_running_dispatcher_jobs());
+  EXPECT_EQ(3u, num_queued_dispatcher_jobs());
+  EXPECT_EQ(3u, resolver_->num_jobs_for_testing());
+
+  // "promoted" runs its second transaction in the slot freed by the first one,
+  // so its queue entry must be cancelled. When the Job completes, "highest"
+  // starts in the freed slot and queues its second transaction.
+  EXPECT_THAT(promoted_low_response->result_error(), IsOk());
+  EXPECT_THAT(promoted_medium_response->result_error(), IsOk());
+  // Without the fix, the queue still holds an entry for the destroyed
+  // "promoted" Job, which the dispatcher would start once a slot is freed.
+  ASSERT_EQ(2u, resolver_->num_jobs_for_testing());
+  ASSERT_EQ(2u, num_running_dispatcher_jobs());
+  ASSERT_EQ(2u, num_queued_dispatcher_jobs());
+
+  // Complete the delayed A transactions. Each remaining Job then runs its AAAA
+  // transaction in the slot freed by its A transaction and cancels its queue
+  // entry. Once that happens, complete the AAAA transactions.
+  mock_dns_client_->CompleteDelayedTransactions();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return num_queued_dispatcher_jobs() == 0u; }));
+  EXPECT_EQ(2u, num_running_dispatcher_jobs());
+  mock_dns_client_->CompleteDelayedTransactions();
+  EXPECT_THAT(low_response->result_error(), IsOk());
+  EXPECT_THAT(highest_response->result_error(), IsOk());
+  EXPECT_EQ(0u, resolver_->num_jobs_for_testing());
+  EXPECT_EQ(0u, num_running_dispatcher_jobs());
+  EXPECT_EQ(0u, num_queued_dispatcher_jobs());
+}
+
 // Tests getting a new invalid DnsConfig while there are active DnsTasks.
 TEST_F(HostResolverManagerDnsTest, InvalidDnsConfigWithPendingRequests) {
   // At most 3 jobs active at once.  This number is important, since we want
@@ -14699,6 +14799,91 @@ TEST_F(HostResolverManagerDnsTest,
 }
 
 TEST_F(HostResolverManagerDnsTest,
+       AllowPartialAddressResults_SucceedsAndCachesInHostCache) {
+  AddScopedFeatureList().InitWithFeatures(
+      /*enabled_features=*/{features::
+                                kPartitionConnectionsByNetworkIsolationKey,
+                            features::kDnsTaskAllowPartialAddressResults},
+      /*disabled_features=*/{features::kUseHostResolverCache});
+
+  constexpr std::string_view kHost = "host.test";
+
+  MockDnsClientRuleList rules;
+  rules.emplace_back(std::string(kHost), dns_protocol::kTypeA, /*secure=*/false,
+                     MockDnsClientRule::Result(
+                         MockDnsClientRule::ResultType::kFail,
+                         /*response=*/std::nullopt, ERR_DNS_SERVER_FAILURE),
+                     /*delay=*/false);
+  rules.emplace_back(
+      std::string(kHost), dns_protocol::kTypeAAAA, /*secure=*/false,
+      MockDnsClientRule::Result(MockDnsClientRule::ResultType::kOk),
+      /*delay=*/false);
+  CreateResolver();
+  UseMockDnsClient(CreateValidDnsConfig(), std::move(rules));
+  set_allow_fallback_to_systemtask(false);
+
+  SchemefulSite site(GURL("https://site.test/"));
+  const auto kNetworkAnonymizationKey =
+      NetworkAnonymizationKey::CreateSameSite(std::move(site));
+
+  ResolveHostResponseHelper response(resolver_->CreateRequest(
+      HostPortPair(kHost, 80), kNetworkAnonymizationKey,
+      handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
+      resolve_context_.get()));
+  ASSERT_THAT(response.result_error(), IsOk());
+  EXPECT_THAT(response.request()->GetAddressResults().endpoints(),
+              ElementsAre(CreateExpected("::1", 80)));
+
+  EXPECT_TRUE(GetCacheHit(HostCache::Key(
+      std::string(kHost), DnsQueryType::UNSPECIFIED, /*host_resolver_flags=*/0,
+      HostResolverSource::ANY, kNetworkAnonymizationKey,
+      handles::kInvalidNetworkHandle)));
+}
+
+TEST_F(HostResolverManagerDnsTest,
+       AllowPartialAddressResults_OneFailsOtherNodataDoesNotCacheNegative) {
+  AddScopedFeatureList().InitWithFeatures(
+      /*enabled_features=*/{features::
+                                kPartitionConnectionsByNetworkIsolationKey,
+                            features::kDnsTaskAllowPartialAddressResults},
+      /*disabled_features=*/{features::kUseHostResolverCache});
+
+  constexpr std::string_view kHost = "host.test";
+
+  MockDnsClientRuleList rules;
+  rules.emplace_back(std::string(kHost), dns_protocol::kTypeA, /*secure=*/false,
+                     MockDnsClientRule::Result(
+                         MockDnsClientRule::ResultType::kFail,
+                         /*response=*/std::nullopt, ERR_DNS_SERVER_FAILURE),
+                     /*delay=*/false);
+  rules.emplace_back(
+      std::string(kHost), dns_protocol::kTypeAAAA, /*secure=*/false,
+      MockDnsClientRule::Result(MockDnsClientRule::ResultType::kEmpty),
+      /*delay=*/false);
+  CreateResolver();
+  UseMockDnsClient(CreateValidDnsConfig(), std::move(rules));
+  set_allow_fallback_to_systemtask(false);
+
+  SchemefulSite site(GURL("https://site.test/"));
+  const auto kNetworkAnonymizationKey =
+      NetworkAnonymizationKey::CreateSameSite(std::move(site));
+
+  ResolveHostResponseHelper response(resolver_->CreateRequest(
+      HostPortPair(kHost, 80), kNetworkAnonymizationKey,
+      handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
+      resolve_context_.get()));
+  ASSERT_THAT(response.result_error(), IsError(ERR_DNS_SERVER_FAILURE));
+
+  // Must not negatively cache ERR_NAME_NOT_RESOLVED when one transaction failed
+  // and the sibling returned NODATA.
+  EXPECT_FALSE(GetCacheHit(HostCache::Key(
+      std::string(kHost), DnsQueryType::UNSPECIFIED, /*host_resolver_flags=*/0,
+      HostResolverSource::ANY, kNetworkAnonymizationKey,
+      handles::kInvalidNetworkHandle)));
+  EXPECT_EQ(resolve_context_->host_cache()->size(), 0u);
+}
+
+TEST_F(HostResolverManagerDnsTest,
        MalformedResponsesNotSavedInHostResolverCache) {
   AddScopedFeatureList().InitWithFeatures(
       /*enabled_features=*/{features::
@@ -15507,6 +15692,33 @@ TEST_F(HostResolverManagerTest,
 TEST_F(HostResolverManagerTest,
        IPv4AddressLiteralInIPv6OnlyNetworkBadAddressSync) {
   IPv4AddressLiteralInIPv6OnlyNetworkBadAddressTest(false);
+}
+
+TEST_F(HostResolverManagerTest, IPv4LoopbackLiteralInIPv6OnlyNetwork) {
+  HostResolver::ManagerOptions options = DefaultOptions();
+  CreateResolverWithOptionsAndParams(std::move(options), DefaultParams(proc_),
+                                     /*ipv6_reachable=*/true,
+                                     /*is_async=*/false,
+                                     /*ipv4_reachable=*/false);
+  proc_->AddRule("ipv4only.arpa", ADDRESS_FAMILY_IPV6,
+                 "64:ff9b::c000:aa,64:ff9b::c000:ab");
+
+  // Loopback IPv4 literals are always locally reachable via `lo` and must never
+  // undergo NAT64 synthesis, even on IPv6-only networks or when bound to an
+  // unreachable/invalid `target_network`.
+  std::unique_ptr<HostResolver::ResolveHostRequest> request =
+      resolver_->CreateRequest(HostPortPair("127.0.0.1", 80),
+                               NetworkAnonymizationKey(), /*target_network=*/1,
+                               NetLogWithSource(), std::nullopt,
+                               resolve_context_.get());
+  EXPECT_THAT(request->Start(base::BindOnce([](int) { ADD_FAILURE(); })),
+              IsOk());
+  EXPECT_THAT(request->GetAddressResults(),
+              testing::ElementsAre(CreateExpected("127.0.0.1", 80)));
+  EXPECT_THAT(request->GetEndpointResults(),
+              testing::ElementsAre(ExpectEndpointResult(
+                  testing::ElementsAre(CreateExpected("127.0.0.1", 80)))));
+  EXPECT_TRUE(proc_->GetCaptureList().empty());
 }
 
 // Regression test for crbug.com/513714124.

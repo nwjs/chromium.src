@@ -12,14 +12,16 @@
 #include <optional>
 #include <string>
 
+#include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/unguessable_token.h"
 #include "components/autofill/core/browser/foundations/scoped_autofill_managers_observation.h"
 #include "components/permissions/permission_request_manager.h"
-#include "components/safe_browsing/content/browser/async_check_tracker.h"
+#include "components/safe_browsing/content/browser/url_checker/async_check_tracker.h"
 #include "components/safe_browsing/content/common/safe_browsing.mojom.h"
 #include "components/safe_browsing/core/browser/client_side_detection_host_base.h"
 #include "components/safe_browsing/core/browser/credit_card_form_event.h"
@@ -34,7 +36,7 @@
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "components/safe_browsing/core/browser/referring_app_info.h"  // nogncheck
+#include "components/safe_browsing/core/browser/referring_app_info/referring_app_info.h"  // nogncheck
 #endif
 
 class PrefService;
@@ -76,6 +78,7 @@ class ClientSideDetectionHost
   bool IsErrorDocument() override;
   std::optional<double> GetSiteEngagementScore(const GURL& url) const override;
   void GetInnerText(HostInnerTextCallback callback) override;
+  std::string GetPageTitle() const override;
   void MaybeStartImageEmbedding(
       std::unique_ptr<ClientPhishingRequest> verdict,
       std::optional<bool> did_match_high_confidence_allowlist,
@@ -96,6 +99,20 @@ class ClientSideDetectionHost
     kDidFirstVisuallyNonEmptyPaint = 1,
     kMaxValue = kDidFirstVisuallyNonEmptyPaint,
   };
+
+  // Visibility of the WebContents when a classification is dispatched. Mirrors
+  // `content::Visibility`, which cannot be recorded to UMA directly. These
+  // values are persisted to logs. Entries should not be renumbered and numeric
+  // values should never be reused.
+  //
+  // LINT.IfChange(ClassificationVisibility)
+  enum class ClassificationVisibility {
+    kHidden = 0,
+    kOccluded = 1,
+    kVisible = 2,
+    kMaxValue = kVisible,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/sb_client/enums.xml:SBClientPhishingClassificationVisibility)
 
   // A callback via which the client of this component indicates whether the
   // primary account is signed in.
@@ -137,6 +154,24 @@ class ClientSideDetectionHost
     virtual internal::ReferringAppInfo GetReferringAppInfo(
         content::WebContents* web_contents) = 0;
 #endif
+  };
+
+  // Thin wrapper around `RenderWidgetHostView::CopyFromSurface` for viewport
+  // screenshot capture, allowing unit tests to replace the compositing surface
+  // call where `TestRenderWidgetHostView` has no surface.
+  class VisualCapturer {
+   public:
+    using CopyCallback =
+        base::OnceCallback<void(const content::CopyFromSurfaceResult&)>;
+
+    virtual ~VisualCapturer() = default;
+
+    // Copies the view's surface at native physical-pixel resolution
+    // (`output_size = gfx::Size()`) and runs `callback` on the calling
+    // sequence.
+    virtual void CopyFromSurface(content::WebContents* web_contents,
+                                 base::TimeDelta timeout,
+                                 CopyCallback callback);
   };
 
   static const int kMaxHighResScreenshotWidth;
@@ -209,6 +244,8 @@ class ClientSideDetectionHost
       const PreclassificationStarted& callback) {
     preclassification_started_cb_for_testing_ = callback;
   }
+
+  void SetVisualCapturerForTesting(std::unique_ptr<VisualCapturer> capturer);
 
  protected:
   explicit ClientSideDetectionHost(
@@ -352,6 +389,14 @@ class ClientSideDetectionHost
 
   // ClientSideDetectionHostBase overrides:
   void CancelPendingRequests() override;
+  // Browser-side capture is not implemented for content platforms yet; runs
+  // `callback` with an empty image.
+  void CaptureScreenshot(ScreenshotCallback callback) override;
+  // Determines visual features extraction capabilities.
+  // `can_extract_visual_features_result` will be used to handle visual features
+  // in ClientPhishingRequest after.
+  visual_utils::CanExtractVisualFeaturesResult
+  DetermineVisualFeaturesExtraction() override;
   void ShowBlockingPage(
       GURL phishing_url,
       ClientSideDetectionType request_type,
@@ -376,6 +421,12 @@ class ClientSideDetectionHost
   // committed URL matches `url`.
   bool IsTabVisibleAndOnUrl(const GURL& url) const;
 
+  // Stops the multimodal screenshot watchdog timer and forwards `result` to
+  // `pending_multimodal_screenshot_callback_` if `capture_id` is still active.
+  void CompleteMultimodalScreenshotCapture(
+      int capture_id,
+      const content::CopyFromSurfaceResult& result);
+
   // Called when the viewport screenshot capture completes. Validates that the
   // tab is still visible and on the same URL, then posts a background task to
   // encode the bitmap as PNG bytes before starting the intelligent scan.
@@ -384,6 +435,7 @@ class ClientSideDetectionHost
       std::optional<bool> did_match_high_confidence_allowlist,
       bool is_invalid_ip,
       std::string inner_text,
+      base::TimeTicks capture_start_time,
       const content::CopyFromSurfaceResult& result);
 
   // Called when the captured screenshot has been encoded into PNG bytes on a
@@ -409,6 +461,13 @@ class ClientSideDetectionHost
       std::optional<bool> did_match_high_confidence_allowlist,
       bool is_invalid_ip);
 
+  // Records whether the primary page's compositing surface could be copied
+  // right now, and the WebContents' visibility, for a classification of
+  // `request_type`. Used to size the coverage of capturing page pixels in the
+  // browser process instead of the renderer (crbug.com/454896977).
+  void RecordSurfaceAvailabilityForCopy(
+      ClientSideDetectionType request_type) const;
+
   // Note: This method has the same name as the one in the base class but
   // different parameter types (Mojo types). It converts them and calls the
   // base class method.
@@ -420,12 +479,6 @@ class ClientSideDetectionHost
       base::TimeTicks start_time,
       mojom::PhishingDetectorResult result,
       std::optional<mojo_base::ProtoWrapper> verdict);
-
-  // Determines visual features extraction capabilities.
-  // `can_extract_visual_features_result` will be used to handle visual features
-  // in ClientPhishingRequest after.
-  visual_utils::CanExtractVisualFeaturesResult
-  DetermineVisualFeaturesExtraction();
 
   // |verdict| is an encoded ClientPhishingRequest protocol message, |result| is
   // the outcome of the renderer image embedding. The verdict is passed into
@@ -542,6 +595,16 @@ class ClientSideDetectionHost
   // The high resolution screenshot of the current tab. Should only be populated
   // when a user reports a site as unsafe.
   std::optional<SkBitmap> screenshot_;
+
+  std::unique_ptr<VisualCapturer> visual_capturer_;
+
+  // The callback for the multimodal screenshot capture.
+  VisualCapturer::CopyCallback pending_multimodal_screenshot_callback_;
+  // Timer to cancel the multimodal screenshot capture if it takes too long.
+  base::OneShotTimer multimodal_screenshot_watchdog_timer_;
+  // The ID of the current multimodal screenshot capture. Used to invalidate
+  // stale callbacks.
+  int multimodal_screenshot_capture_id_ = 0;
 
   base::WeakPtrFactory<ClientSideDetectionHost> weak_factory_{this};
 };

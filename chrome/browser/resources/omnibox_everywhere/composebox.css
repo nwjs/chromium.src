@@ -43,7 +43,7 @@
   --color-composebox-aim-chip-hover-background: var(
       --color-omnibox-action-icon-hover);
   --color-composebox-aim-chip-hover-text: var(--color-sys-on-surface);
-  --color-composebox-background: var(--color-sys-surface);
+  --color-composebox-background: var(--color-new-tab-page-background);
   --color-composebox-border: var(--color-searchbox-border);
   --color-composebox-cancel-button-light: var(--color-sys-on-surface-subtle);
   --color-composebox-document-chip-icon: var(--color-sys-on-surface-subtle);
@@ -51,14 +51,14 @@
   --color-composebox-file-carousel-remove-button: var(
       --color-omnibox-results-button-ink-drop-row-hovered);
   --color-composebox-file-carousel-remove-gradient-start: var(
-      --color-sys-surface-container-high);
+      --color-omnibox-composebox-chip-background);
   --color-composebox-file-carousel-remove-gradient-end: color-mix(
       in srgb,
       var(--color-composebox-file-carousel-remove-gradient-start),
       transparent 100%);
   --color-composebox-file-carousel-url: var(--color-sys-on-surface-subtle);
   --color-composebox-file-chip-background: var(
-      --color-sys-surface-container-high);
+      --color-omnibox-composebox-chip-background);
   --color-composebox-file-chip-favicon-background: var(
       --color-omnibox-composebox-favicon-background);
   --color-composebox-file-chip-spinner: var(
@@ -70,12 +70,13 @@
   --color-composebox-type-ahead: var(
       --color-searchbox-placeholder,
       var(--color-sys-on-surface-subtle));
-  --color-composebox-type-ahead-chip: var(--color-sys-surface-container-high);
+  --color-composebox-type-ahead-chip: var(
+      --color-omnibox-composebox-chip-background);
   --color-composebox-font-light: var(--color-sys-on-surface);
   --color-composebox-font: var(--color-composebox-font-light);
   --color-composebox-input-icon: var(--color-composebox-type-ahead);
   --color-composebox-pdf-chip-icon: var(--color-sys-on-surface-subtle);
-  --color-search-animated-glow-background: var(--color-sys-surface);
+  --color-search-animated-glow-background: var(--color-new-tab-page-background);
   --color-searchbox-results-foreground: var(--color-composebox-font-light);
   --color-searchbox-results-icon: var(--color-composebox-input-icon);
   --color-composebox-submit-button-background: var(--color-sys-primary);
@@ -91,13 +92,14 @@
       --color-omnibox-action-icon-hover);
   --color-composebox-voice-search-font: var(--color-sys-on-surface);
   --color-file-chip-remove-button-fill: var(--color-sys-on-surface-subtle);
-  --cr-composebox-input-placeholder-color: var(--color-sys-on-surface-subtle);
+  --cr-composebox-input-placeholder-color: var(--color-searchbox-placeholder);
   --cr-composebox-voice-icon-fill-color: var(--color-sys-on-surface-subtle);
   --cr-composebox-submit-border-radius: 100px;
   --cr-composebox-submit-height: 32px;
   --cr-composebox-submit-icon-offset: 0;
   --cr-composebox-submit-icon-size: 20px;
   --cr-composebox-submit-width: 40px;
+  --search-animated-glow-drag-drop-placeholder-top: 18px;
 }
 
 #composebox {
@@ -146,6 +148,8 @@ cr-composebox-tool-chip {
 
 search-animated-glow {
   --animated-glow-stroke-width: 2px;
+  /* Keep playGlowAnimation() default timeout in composebox.ts in sync if
+   * changed. */
   --gradient-burst-duration: 1000ms;
   --gradient-angle-start: 160deg;
   --gradient-angle-end: 233.5deg;
@@ -250,6 +254,18 @@ cr-composebox-tool-chip,
 #errorScrim,
 ntp-error-scrim {
   -webkit-app-region: no-drag;
+}
+
+cr-composebox-input::part(input) {
+  cursor: text;
+}
+
+/* Allow dragging the window from the compose input when empty while preserving
+ * text selection once user input is active. Uses [empty-input] rather than
+ * :placeholder-shown, since the input may be a contenteditable div. */
+:host([draggable-empty-input]) cr-composebox-input[empty-input]::part(input) {
+  -webkit-app-region: drag;
+  -webkit-user-drag: none;
 }
 
 cr-composebox-input::part(icon-container) {

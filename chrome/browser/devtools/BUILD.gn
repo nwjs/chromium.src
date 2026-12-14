@@ -2,6 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/config/ui.gni")
+import("//components/enterprise/buildflags/buildflags.gni")
 import("//content/browser/devtools/features.gni")
 import("//extensions/buildflags/buildflags.gni")
 import("//printing/buildflags/buildflags.gni")
@@ -260,6 +262,9 @@ static_library("devtools") {
       "//components/metrics/structured:structured_events",
       "//components/signin/public/base:signin_switches",
       "//components/viz/host",
+      "//ui/base",
+      "//ui/base/interaction",
+      "//ui/base/mojom:ui_base_types",
       "//ui/shell_dialogs",
     ]
     public_deps += [ "//chrome/browser/themes" ]
@@ -269,6 +274,7 @@ static_library("devtools") {
         "//chrome/browser/ui:browser_commands",
         "//chrome/browser/ui:browser_tabstrip",
         "//chrome/browser/ui:scoped_tabbed_browser_displayer",
+        "//chrome/browser/ui/webui/top_chrome",
       ]
     }
   }
@@ -332,6 +338,7 @@ static_library("devtools") {
       "//chrome/browser/user_education",
       "//chrome/browser/web_applications",
       "//chrome/common",
+      "//components/enterprise/buildflags",
       "//components/guest_view/browser",
       "//components/input",
       "//components/keep_alive_registry",
@@ -357,6 +364,9 @@ static_library("devtools") {
       "//ui/views",
       "//ui/views/controls/webview",
     ]
+    if (enterprise_cdp_attribution) {
+      deps += [ "//chrome/browser/enterprise/connectors/reporting" ]
+    }
     if (is_mac || is_win || is_linux || is_chromeos) {
       deps += [ "//components/webapps/isolated_web_apps:scheme" ]
     }
@@ -365,6 +375,19 @@ static_library("devtools") {
         "//ash/constants",
         "//chromeos/constants",
       ]
+    } else {
+      # Not on ChromeOS: there, //chrome/browser/media/webrtc depends on this
+      # target via camera_app, so the includes use nogncheck.
+      deps += [ "//chrome/browser/media/webrtc" ]
+    }
+    if (is_mac) {
+      sources += [ "devtools_desktop_media_id_mac.mm" ]
+      deps += [ "//components/remote_cocoa/browser" ]
+    } else {
+      sources += [ "devtools_desktop_media_id.cc" ]
+    }
+    if (use_aura) {
+      deps += [ "//ui/aura" ]
     }
     sources += [
       "chrome_devtools_manager_delegate.cc",
@@ -403,6 +426,7 @@ static_library("devtools") {
       "devtools_browser_context_manager.h",
       "devtools_connection_dialog.cc",
       "devtools_connection_dialog.h",
+      "devtools_desktop_media_id.h",
       "devtools_dock_tile.h",
       "devtools_infobar_delegate.cc",
       "devtools_infobar_delegate.h",
@@ -604,8 +628,11 @@ source_set("unit_tests") {
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/base:testing_browser_process",
+    "//components/policy/core/browser",
     "//content/test:test_support",
+    "//testing/gmock",
     "//testing/gtest",
+    "//ui/base:test_support",
   ]
 
   if (enable_devtools_frontend) {
@@ -613,6 +640,7 @@ source_set("unit_tests") {
       "aida_client_unittest.cc",
       "devtools_availability_checker_unittest.cc",
       "devtools_contents_resizing_strategy_unittest.cc",
+      "devtools_embedder_message_dispatcher_unittest.cc",
       "devtools_file_helper_unittest.cc",
       "devtools_file_system_indexer_unittest.cc",
       "devtools_file_watcher_unittest.cc",
@@ -624,11 +652,35 @@ source_set("unit_tests") {
 
     if (!is_android) {
       sources += [
+        "chrome_devtools_manager_delegate_unittest.cc",
         "devtools_navigation_gating_rule_manager_unittest.cc",
         "devtools_navigation_gating_service_factory_unittest.cc",
         "devtools_navigation_gating_service_unittest.cc",
         "remote_debugging_server_unittest.cc",
       ]
+      deps += [
+        "//chrome/browser/infobars",
+        "//chrome/browser/ui/browser_window",
+        "//chrome/browser/ui/browser_window/test:test_support",
+        "//chrome/browser/ui/startup",
+        "//chrome/browser/ui/tabs:tab_model",
+        "//chrome/browser/ui/tabs:tab_strip",
+        "//chrome/browser/ui/tabs:test_support",
+        "//chrome/browser/ui/views:layout_provider",
+        "//components/enterprise/buildflags",
+        "//components/infobars/content",
+        "//components/infobars/core",
+        "//testing/gmock",
+        "//third_party/inspector_protocol:crdtp",
+      ]
+      if (enterprise_cdp_attribution) {
+        deps += [
+          "//chrome/browser/enterprise/connectors/reporting",
+          "//components/enterprise/common/proto:browser_events_proto",
+          "//components/enterprise/connectors/core",
+          "//components/policy/core/common:common_constants",
+        ]
+      }
     }
   }
 
@@ -721,11 +773,17 @@ if (enable_devtools_frontend) {
     ]
 
     if (!is_android) {
+      sources += [ "protocol/devtools_window_recording_browsertest.cc" ]
       deps += [
         "//chrome/browser/apps/app_service",
+        "//chrome/browser/media/webrtc",
         "//chrome/browser/ui:browser_commands",
+        "//chrome/browser/ui/views/frame:browser_view_header",
+        "//chrome/browser/ui/webui/top_chrome",
         "//chrome/browser/web_applications:web_applications_test_support",
-        "//chrome/test:test_support_ui",
+        "//components/prefs",
+        "//media:media_buildflags",
+        "//ui/views:test_support",
       ]
     }
 
@@ -747,7 +805,16 @@ if (enable_devtools_frontend) {
     }
 
     if (!is_android) {
-      sources += [ "devtools_remote_server_infobar_browsertest.cc" ]
+      sources += [
+        "devtools_remote_server_infobar_browsertest.cc",
+        "devtools_remote_server_infobar_connection_browsertest.cc",
+      ]
+      deps += [
+        "//chrome/browser/ui/startup",
+        "//net",
+        "//net:test_support",
+        "//ui/views",
+      ]
     }
 
     if (!is_android || enable_desktop_android_extensions) {
@@ -787,7 +854,9 @@ if (!is_android) {
       "//chrome/browser/ui/side_panel:side_panel_views_dependent",
       "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/test:test_support",
-      "//chrome/test:test_support_ui",
+      "//components/policy:generated",
+      "//components/policy/core/browser",
+      "//components/policy/core/common:test_support",
       "//content/test:browsertest_support",
       "//content/test:test_support",
       "//testing/gtest",
@@ -825,7 +894,6 @@ if (!is_android) {
         "//chrome/browser/ui:browser_window_header",
         "//chrome/browser/web_applications:web_applications_test_support",
         "//chrome/test:test_support",
-        "//chrome/test:test_support_ui",
         "//content/test:test_support",
         "//testing/gtest",
       ]

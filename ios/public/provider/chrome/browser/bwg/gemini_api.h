@@ -199,16 +199,21 @@ enum class GeminiFeatureMode {
   kNanoBanana,
 };
 
+// Enum representing the type of discovery banner shown in the Gemini UI.
+// This needs to stay in sync with `GCRGeminiDiscoveryBannerType` internally.
+enum class GeminiDiscoveryBannerType {
+  // Unknown or unsupported discovery banner type.
+  kUnknown,
+  // Personalization notice.
+  kPersonalization,
+};
+
 // Configures Gemini with the given startup configuration.
 void ConfigureWithStartupConfiguration(
     GeminiStartupConfiguration* startup_configuration);
 
 // Starts the overlay experience with the given configuration.
 void StartGeminiOverlay(GeminiConfiguration* gemini_configuration);
-
-// Gets the portion of the PageContext script that checks whether PageContext
-// should be detached from the request.
-const std::u16string GetPageContextShouldDetachScript();
 
 // Creates a Gemini gateway object for relaying internal protocols.
 id<BWGGatewayProtocol> CreateGeminiGateway();
@@ -234,9 +239,6 @@ void UpdatePromptAction(gemini::EntryPoint entry_point,
 void UpdatePromptAction(gemini::InputType input_type,
                         NSString* prepopulated_prompt,
                         bool should_auto_submit = false);
-
-// Returns true if a URL is protected.
-bool IsProtectedUrl(std::string url);
 
 // Updates the floaty's active page context and shared tabs, if any.
 void UpdateActivePageContext(GeminiPageContext* gemini_page_context,
@@ -305,6 +307,10 @@ int GetLiveCaptionsNumberOfLines();
 
 // Sets whether the suggestion chips should be shown on the floaty.
 void SetShouldShowSuggestionChips(bool should_show);
+
+// Sets whether the input plate should be shown on the floaty. This is a no-op
+// until a floaty view has been created in this session.
+void SetShouldShowInputPlate(bool should_show);
 
 // Sets whether query submission should be blocked while page context is
 // loading.

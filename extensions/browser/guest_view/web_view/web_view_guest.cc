@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/lazy_instance.h"
 #include "base/metrics/user_metrics.h"
@@ -32,6 +33,7 @@
 #include "components/guest_view/browser/guest_view_event.h"
 #include "components/guest_view/browser/guest_view_manager.h"
 #include "components/guest_view/common/guest_view_constants.h"
+#include "components/guest_view/common/guest_view_features.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/page_load_metrics/browser/metrics_web_contents_observer.h"
 #include "components/permissions/permission_util.h"
@@ -96,6 +98,7 @@
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/menus/simple_menu_model.h"
 #include "url/url_constants.h"
@@ -167,21 +170,21 @@ uint32_t GetStoragePartitionRemovalMask(uint32_t web_view_removal_mask) {
 // May return an empty string to indicate a disposition that is not supported by
 // the API.
 std::string WindowOpenDispositionToString(
-    WindowOpenDisposition window_open_disposition) {
+    ui::mojom::WindowOpenDisposition window_open_disposition) {
   switch (window_open_disposition) {
-    case WindowOpenDisposition::kIgnoreAction:
+    case ui::mojom::WindowOpenDisposition::kIgnoreAction:
       return "ignore";
-    case WindowOpenDisposition::kSaveToDisk:
+    case ui::mojom::WindowOpenDisposition::kSaveToDisk:
       return "save_to_disk";
-    case WindowOpenDisposition::kCurrentTab:
+    case ui::mojom::WindowOpenDisposition::kCurrentTab:
       return "current_tab";
-    case WindowOpenDisposition::kNewBackgroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
       return "new_background_tab";
-    case WindowOpenDisposition::kNewForegroundTab:
+    case ui::mojom::WindowOpenDisposition::kNewForegroundTab:
       return "new_foreground_tab";
-    case WindowOpenDisposition::kNewWindow:
+    case ui::mojom::WindowOpenDisposition::kNewWindow:
       return "new_window";
-    case WindowOpenDisposition::kNewPopup:
+    case ui::mojom::WindowOpenDisposition::kNewPopup:
       return "new_popup";
     default:
       return "";
@@ -425,21 +428,18 @@ const guest_view::GuestViewHistogramValue WebViewGuest::HistogramValue =
 // static
 int WebViewGuest::GetOrGenerateRulesRegistryID(int embedder_process_id,
                                                int webview_instance_id) {
-  bool is_web_view = embedder_process_id && webview_instance_id;
-  if (!is_web_view) {
-    return rules_registry_ids::kDefaultRulesRegistryID;
+  content::ChildProcessId process_id(embedder_process_id);
+  if (process_id.is_null() || webview_instance_id <= 0) {
+    return rules_registry_ids::kInvalidRulesRegistryID;
   }
 
-  WebViewKey key = std::make_pair(content::ChildProcessId(embedder_process_id),
-                                  webview_instance_id);
+  WebViewKey key = std::make_pair(process_id, webview_instance_id);
   auto it = web_view_key_to_id_map.Get().find(key);
   if (it != web_view_key_to_id_map.Get().end()) {
     return it->second;
   }
 
-  auto* rph = RenderProcessHost::FromID(embedder_process_id);
-  int rules_registry_id = RulesRegistryService::Get(rph->GetBrowserContext())
-                              ->GetNextRulesRegistryID();
+  int rules_registry_id = RulesRegistryService::GetNextRulesRegistryID();
   web_view_key_to_id_map.Get()[key] = rules_registry_id;
   return rules_registry_id;
 }
@@ -788,10 +788,20 @@ void WebViewGuest::WebContentsDestroyed() {
 void WebViewGuest::GuestSizeChangedDueToAutoSize(const gfx::Size& old_size,
                                                  const gfx::Size& new_size) {
   base::DictValue args;
-  args.Set(webview::kOldHeight, old_size.height());
-  args.Set(webview::kOldWidth, old_size.width());
-  args.Set(webview::kNewHeight, new_size.height());
-  args.Set(webview::kNewWidth, new_size.width());
+  if (AutoSizeUsesLogicalPixels()) {
+    // The <webview> applies these to its style as CSS px.
+    const gfx::SizeF logical_old_size = AutoSizeToLogicalPixels(old_size);
+    const gfx::SizeF logical_new_size = AutoSizeToLogicalPixels(new_size);
+    args.Set(webview::kOldHeight, logical_old_size.height());
+    args.Set(webview::kOldWidth, logical_old_size.width());
+    args.Set(webview::kNewHeight, logical_new_size.height());
+    args.Set(webview::kNewWidth, logical_new_size.width());
+  } else {
+    args.Set(webview::kOldHeight, old_size.height());
+    args.Set(webview::kOldWidth, old_size.width());
+    args.Set(webview::kNewHeight, new_size.height());
+    args.Set(webview::kNewWidth, new_size.width());
+  }
   DispatchEventToView(std::make_unique<GuestViewEvent>(
       webview::kEventSizeChanged, std::move(args)));
 }
@@ -877,7 +887,7 @@ void WebViewGuest::LoadAbort(bool is_top_level,
 }
 
 content::GuestPageHolder* WebViewGuest::GuestCreateNewWindow(
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const GURL& url,
     const std::string& main_frame_name,
     content::RenderFrameHost* opener,
@@ -998,7 +1008,7 @@ void WebViewGuest::CreateNewGuestWebViewWindow(
 }
 
 void WebViewGuest::NewGuestWebViewCallback(
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const GURL& url,
     const std::string& frame_name,
     std::optional<content::OpenURLParams> open_url_params,
@@ -1276,6 +1286,13 @@ void WebViewGuest::DidFinishNavigation(
     content::NavigationHandle* navigation_handle) {
   if (!IsObservedNavigationWithinGuest(navigation_handle)) {
     return;
+  }
+  if (base::FeatureList::IsEnabled(
+          guest_view::kGuestViewMatchEmbedderZoomAfterNavigation)) {
+    // Matches the guest's zoom to the embedder's, unless an explicit zoom was
+    // set. This happens before any pending (initial) zoom is applied below, so
+    // that it takes precedence.
+    GuestViewBase::DidFinishNavigation(navigation_handle);
   }
   if (navigation_handle->IsErrorPage() || !navigation_handle->HasCommitted()) {
     // Suppress loadabort for "mailto" URLs.
@@ -2043,7 +2060,7 @@ content::WebContents* WebViewGuest::AddNewContents(
     WebContents* source,
     std::unique_ptr<WebContents> new_contents,
     const GURL& target_url,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& window_features,
     bool user_gesture,
     bool* was_blocked) {
@@ -2127,7 +2144,7 @@ WebContents* WebViewGuest::OpenURLFromTab(
   // LoadURLWithParams such that if the guest attempts to navigate to a URL that
   // it is not allowed to navigate to, a 'loadabort' event will fire in the
   // embedder, and the guest will be navigated to about:blank.
-  if (params.disposition == WindowOpenDisposition::kCurrentTab) {
+  if (params.disposition == ui::mojom::WindowOpenDisposition::kCurrentTab) {
     LoadURLWithParams(content::NavigationController::LoadURLParams(params),
                       std::move(navigation_handle_callback),
                       true /* force_navigation */);
@@ -2178,7 +2195,7 @@ void WebViewGuest::DidOpenRequestedURL(
     content::RenderFrameHost* source_render_frame_host,
     const GURL& url,
     const content::Referrer& referrer,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     ui::PageTransition transition,
     bool started_from_context_menu,
     bool renderer_initiated) {
@@ -2357,7 +2374,7 @@ void WebViewGuest::LoadURLWithParams(
 }
 
 void WebViewGuest::RequestNewWindowPermission(
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const gfx::Rect& initial_bounds,
     std::unique_ptr<WebViewGuest> new_guest) {
   if (!new_guest) {

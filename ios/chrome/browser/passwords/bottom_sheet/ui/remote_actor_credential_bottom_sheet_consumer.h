@@ -28,6 +28,18 @@
 // primary button is disabled and shows a spinner.
 - (void)setLoading:(BOOL)loading;
 
+// Shows that the selected credential was shared successfully: the primary
+// button is disabled and shows a checkmark.
+- (void)showConfirmationState;
+
+// Shows that there are no saved passwords for the domain, leaving a single
+// button to go back to the remote actor.
+- (void)showNoSavedPasswords;
+
+// Shows the auto-sharing state for a single already-consented credential:
+// replaces the consent title with a progress title and hides the subtitle.
+- (void)showAutoSharingState;
+
 @end
 
 #endif  // IOS_CHROME_BROWSER_PASSWORDS_BOTTOM_SHEET_UI_REMOTE_ACTOR_CREDENTIAL_BOTTOM_SHEET_CONSUMER_H_

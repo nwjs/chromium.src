@@ -31,6 +31,9 @@ export enum ControlKeyState {
   DOWN_AND_CONSUMED,
 }
 
+const MODIFIER_KEYS =
+    ['Alt', 'AltGraph', 'CapsLock', 'Control', 'Meta', 'Shift'];
+
 type Constructor<T> = new (...args: any[]) => T;
 
 export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
@@ -102,8 +105,21 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
     // stale results. `activeQueryId` is reset to -1 when the last query needs
     // to be abandoned. `nextQueryId_` is monotonically increasing to avoid
     // reusing IDs.
-    activeQueryId: number = -1;
+    private activeQueryId_: number = -1;
     private nextQueryId_: number = 0;
+
+    get activeQueryId(): number {
+      return this.activeQueryId_;
+    }
+
+    set activeQueryId(queryId: number) {
+      this.activeQueryId_ = queryId;
+      // An 'Enter' or 'Tab' pressed before the active query's results arrived
+      // waits for them. Starting a new query, or abandoning the active one
+      // should abort it.
+      this.pendingKeydownEvent_ = null;
+    }
+
     lastQueriedInput: string|null = null;
     accessor multiLineEnabled: boolean = false;
     accessor singleLineOnInlineAutocomplete: boolean = false;
@@ -166,7 +182,14 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
     // `control_key_state_`.
     controlKeyState: ControlKeyState = ControlKeyState.UP;
 
-    private lastIgnoredEnterEvent_: KeyboardEvent|null = null;
+    // A key press that needs the sync results for the latest input, pressed
+    // before they arrived. It's handled once they arrive. Only one key press
+    // waits at a time; later ones that would also wait are ignored.
+    private pendingKeydownEvent_: KeyboardEvent|null = null;
+    // Whether the latest query is for the suggestions shown on focus, rather
+    // than for typed input. 'Tab' doesn't wait for those results; see
+    // `shouldKeydownWaitForResults_()`.
+    private lastQueryWasOnFocus_: boolean = false;
     // The line of the match the backend was last asked to delete, while
     // waiting for the post-deletion result. Null if no match was selected at
     // the time. See `shouldPreserveSelectionOnMatchDeletion()`.
@@ -175,14 +198,26 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
     // the current ones narrate the new selection. See
     // `onAutocompleteResultChanged()`.
     private narrateNextResultSelection_: boolean = false;
+    // The query for the text of an IME composition that was just committed,
+    // until the user presses a key or the mouse. The browser commits a
+    // composition before it dispatches the mouse press that ends it, e.g. on a
+    // match, so the results of that query could replace the match under the
+    // pointer before the click. The press freezes them instead, like key
+    // presses freeze results (see `onInputWrapperKeydown()`).
+    private compositionCommitQueryId_: number|null = null;
     private searchboxEventTracker_: EventTracker = new EventTracker();
     private callbackRouter_: PageCallbackRouter =
         SearchboxBrowserProxy.getInstance().callbackRouter;
+    private inputTextChangedListenerId_: number|null = null;
     private keywordSpaceTriggeringListenerId_: number|null = null;
     private availableKeywordModelsListenerId_: number|null = null;
 
     override connectedCallback() {
       super.connectedCallback();
+      this.inputTextChangedListenerId_ =
+          this.callbackRouter_.setInputText.addListener((text: string) => {
+            this.getInputElement().setInput({text, inline: ''});
+          });
 
       this.keywordSpaceTriggeringListenerId_ =
           this.callbackRouter_.setKeywordSpaceTriggeringEnabled.addListener(
@@ -204,6 +239,12 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       // potentially erasing user changes like cursor position.
       this.searchboxEventTracker_.add(this, 'input-mousedown', () => {
         this.activeQueryId = -1;
+      });
+      this.searchboxEventTracker_.add(this, 'mousedown', () => {
+        if (this.activeQueryId === this.compositionCommitQueryId_) {
+          this.activeQueryId = -1;
+        }
+        this.compositionCommitQueryId_ = null;
       });
       this.searchboxEventTracker_.add(
           this.getInputElement(), 'searchbox-input-empty-changed',
@@ -236,6 +277,10 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
     override disconnectedCallback() {
       super.disconnectedCallback();
       this.searchboxEventTracker_.removeAll();
+      if (this.inputTextChangedListenerId_ !== null) {
+        this.callbackRouter_.removeListener(this.inputTextChangedListenerId_);
+        this.inputTextChangedListenerId_ = null;
+      }
       if (this.keywordSpaceTriggeringListenerId_ !== null) {
         this.callbackRouter_.removeListener(
             this.keywordSpaceTriggeringListenerId_);
@@ -308,6 +353,8 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       this.dropdownIsVisible = false;
       this.result = null;
       this.getDropdownElement().unselect();
+      // The default match the additional text describes is gone.
+      this.getInputElement().clearAdditionalText();
       this.pageHandler().stopAutocomplete(/*clearResult=*/ true);
       // Autocomplete sends updates once it is stopped. Invalidate those results
       // by setting `activeQueryId` to -1.
@@ -321,6 +368,7 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
         input: string, preventInlineAutocomplete: boolean, isOnFocus: boolean) {
       this.activeQueryId = this.nextQueryId_++;
       this.lastQueriedInput = input;
+      this.lastQueryWasOnFocus_ = isOnFocus;
       // The results of a new query are not the ones left by a deletion.
       this.pendingDeletionLine_ = null;
       this.narrateNextResultSelection_ = false;
@@ -359,6 +407,16 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       return false;
     }
 
+    /**
+     * Whether 'Tab' pressed in the input should wait for the sync results for
+     * the latest typed input before navigating. Waiting prevents the browser's
+     * default 'Tab' focus movement, so this is only enabled by embedders that
+     * handle all 'Tab' navigation in JS (see `OmniboxPopupSearchboxElement`).
+     */
+    shouldTabWaitForResults(): boolean {
+      return false;
+    }
+
     isBackgroundTabNavigation(_e: KeyboardEvent|MouseEvent): boolean {
       return false;
     }
@@ -393,17 +451,29 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       e.preventDefault();
     }
 
-    openCtrlEnterMatch(matchIndex: number) {
+    openCtrlEnterMatch(matchIndex: number, e: KeyboardEvent) {
       const match = matchIndex >= 0 && this.result?.matches ?
           this.result.matches[matchIndex] :
           null;
+      // Forward the modifiers so the browser computes the window open
+      // disposition.
       this.pageHandler().openPopupSelection(
           this.result?.sequenceId ?? 0, {
             line: matchIndex,
             state: SelectionLineState.kCtrlEnter,
             actionIndex: 0,
           },
-          1);
+          {
+            altKey: e.altKey,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+            shiftKey: e.shiftKey,
+          });
+      if (this.isBackgroundTabNavigation(e)) {
+        // Keep the input as is when the navigation opens in a background tab,
+        // like `navigateToMatch()`.
+        return;
+      }
       if (match) {
         this.getInputElement().setInput({
           text: match.fillIntoEdit,
@@ -448,6 +518,18 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       // post-deletion result.
       const deletedLine = this.pendingDeletionLine_;
       this.pendingDeletionLine_ = null;
+      // Likewise, an 'Enter' or 'Tab' pressed before this query's results
+      // arrived waits for its first results only, so it can't act on a later
+      // update.
+      const pendingKeydownEvent = this.pendingKeydownEvent_;
+      this.pendingKeydownEvent_ = null;
+      // Freeze the results like `updateStateForKeydown()` would have if 'Tab'
+      // hadn't waited for them. Do this here, before any of the awaits below
+      // have a chance to introduce a delay during which unwanted results can
+      // sneak in.
+      if (pendingKeydownEvent?.key === 'Tab') {
+        this.activeQueryId = -1;
+      }
 
       this.result = result;
       const hasMatches = this.hasMatches();
@@ -468,13 +550,13 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
         this.getInputElement().setInput({
           text: this.lastQueriedInput ?? '',
           inline: firstMatch.inlineAutocompletion,
+          additionalText: firstMatch.additionalText,
         });
 
         // Navigate to the default up-to-date match if the user typed and
         // pressed 'Enter' too fast.
-        if (this.lastIgnoredEnterEvent_) {
-          this.navigateToMatch(0, this.lastIgnoredEnterEvent_);
-          this.lastIgnoredEnterEvent_ = null;
+        if (pendingKeydownEvent?.key === 'Enter') {
+          this.navigateToMatch(0, pendingKeydownEvent);
         }
 
       } else {
@@ -502,6 +584,17 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
           this.getInputElement().setInput({
             inline: '',
           });
+        }
+      }
+
+      // Handle a 'Tab' that waited for these results, unless a newer result or
+      // query replaced them in the meantime.
+      if (pendingKeydownEvent?.key === 'Tab') {
+        await this.updateComplete;
+        // The user may have closed the popup or continued typing during the
+        // awaits above. Discard the pending tab press in that case.
+        if (this.result === result && this.activeQueryId === -1) {
+          await this.handleKeyNavigation(pendingKeydownEvent);
         }
       }
 
@@ -610,6 +703,9 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
         this.queryAutocomplete(
             input, /*preventInlineAutocomplete=*/ e.detail.isComposing,
             /*isOnFocus=*/ false);
+        if (event instanceof CompositionEvent) {
+          this.compositionCommitQueryId_ = this.activeQueryId;
+        }
       }
     }
 
@@ -630,6 +726,15 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
         this.clearAutocompleteMatches();
       } else {
         this.dropdownIsVisible = false;
+        if (this.virtualFocusEnabled &&
+            this.selection.state !== SelectionLineState.kNormal &&
+            this.selection.state !== SelectionLineState.kKeywordMode) {
+          this.setSelection({
+            line: this.selection.line,
+            state: SelectionLineState.kNormal,
+            actionIndex: 0,
+          });
+        }
 
         // Stop autocomplete but leave (potentially stale) results and continue
         // listening for key presses. These stale results should never be shown.
@@ -643,35 +748,64 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       this.pageHandler().onFocusChanged(false);
     }
 
-    async onInputWrapperKeydown(e: KeyboardEvent) {
+    /**
+     * Updates the state that every key press affects. It's called by
+     * `onInputWrapperKeydown()` and its overrides.
+     */
+    updateStateForKeydown(e: KeyboardEvent) {
       // On user interaction, freeze the current results to avoid result updates
-      // potentially erasing user changes like cursor position. Freezing on
-      // 'enter' would break the fast-enter navigations via
-      // `lastIgnoredEnterEvent_`. It'd cause the searchbox to discard the
-      // pending results the navigation is waiting for, causing the navigation
-      // to never occur. But this is a hack; comparing `e.key !=== 'Enter'` is
-      // only a semi-accurate heuristic for whether a navigation is about to
-      // occur.
-      if (e.key !== 'Enter') {
+      // potentially erasing user changes like cursor position. Exceptions:
+      // - Freezing on 'enter' would break the fast-enter navigations via
+      //   `pendingKeydownEvent_`. It'd cause the searchbox to discard the
+      //   pending results the navigation is waiting for, causing the navigation
+      //   to never occur. But this is a hack; comparing `e.key !== 'Enter'` is
+      //   only a semi-accurate heuristic for whether a navigation is about to
+      //   occur.
+      // - Pressing a modifier key by itself (e.g. the 'Shift' of 'Shift+Enter')
+      //   doesn't change the input, so it doesn't freeze the results either;
+      //   otherwise, fast modified-Enter navigations would use stale results.
+      // - A key press that waits for the sync results for the latest input
+      //   mustn't freeze them; otherwise the pending results it waits for would
+      //   be discarded and the key would wait indefinitely.
+      if (e.key !== 'Enter' && !MODIFIER_KEYS.includes(e.key) &&
+          !this.shouldKeydownWaitForResults_(e)) {
         this.activeQueryId = -1;
+      }
+      this.compositionCommitQueryId_ = null;
+
+      // Pressing another key with Ctrl consumes it, so a following Enter
+      // doesn't trigger Ctrl+Enter. Other modifier keys (e.g. the 'Shift' of
+      // 'Ctrl+Shift+Enter') don't consume it.
+      if (this.shouldAppendDotComOnCtrlEnter()) {
+        if (e.key === 'Control') {
+          if (this.controlKeyState === ControlKeyState.UP) {
+            this.controlKeyState = ControlKeyState.DOWN;
+          }
+        } else if (
+            e.ctrlKey && e.key !== 'Enter' && !MODIFIER_KEYS.includes(e.key)) {
+          if (this.controlKeyState === ControlKeyState.DOWN) {
+            this.controlKeyState = ControlKeyState.DOWN_AND_CONSUMED;
+          }
+        }
+      }
+    }
+
+    async onInputWrapperKeydown(e: KeyboardEvent) {
+      this.updateStateForKeydown(e);
+      // Key presses that need the sync results for the latest input wait for
+      // them; see `pendingKeydownEvent_`.
+      if (this.shouldKeydownWaitForResults_(e)) {
+        e.preventDefault();
+        if (!this.pendingKeydownEvent_) {
+          this.pendingKeydownEvent_ = e;
+        }
+        return;
       }
       const modifier =
           isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (modifier && e.key === 'z') {
         e.stopPropagation();
         return;
-      }
-
-      if (this.shouldAppendDotComOnCtrlEnter()) {
-        if (e.key === 'Control') {
-          if (this.controlKeyState === ControlKeyState.UP) {
-            this.controlKeyState = ControlKeyState.DOWN;
-          }
-        } else if (e.ctrlKey && e.key !== 'Enter') {
-          if (this.controlKeyState === ControlKeyState.DOWN) {
-            this.controlKeyState = ControlKeyState.DOWN_AND_CONSUMED;
-          }
-        }
       }
 
       const KEYDOWN_HANDLED_KEYS = [
@@ -777,6 +911,21 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
 
       if (this.selection.state === SelectionLineState.kKeywordMode) {
         e.preventDefault();
+        // In the unusual case where a user typed a keyword and query, then
+        // tabbed onto a keyword chip and pressed enter, we need to navigate to
+        // their keyword search even though there is no corresponding match or
+        // URL (because keyword chips don't have an associated URL since they're
+        // generally not navigable).
+        if (this.getInputElement().getInputValue().trim()) {
+          this.pageHandler().openPopupSelection(
+              this.result!.sequenceId, this.selection, {
+                altKey: e.altKey,
+                ctrlKey: e.ctrlKey,
+                metaKey: e.metaKey,
+                shiftKey: e.shiftKey,
+              });
+          return true;
+        }
         this.getInputElement().focus();
         return true;
       }
@@ -833,14 +982,14 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       const isKeywordMode = this.keywordModeManager_.isInKeywordMode ||
           selection.state === SelectionLineState.kKeywordMode;
       const isNormal = selection.state === SelectionLineState.kNormal;
-      const newInline = isNormal && !isKeywordMode && selection.line === 0 &&
-              match.allowedToBeDefaultMatch ?
-          match.inlineAutocompletion :
-          '';
+      const isDefaultMatch = isNormal && !isKeywordMode &&
+          selection.line === 0 && match.allowedToBeDefaultMatch;
+      const newInline = isDefaultMatch ? match.inlineAutocompletion : '';
       const newFillEnd = newFill.length - newInline.length;
       this.getInputElement().setInput({
         text: newFill.substr(0, newFillEnd),
         inline: newInline,
+        additionalText: isDefaultMatch ? match.additionalText : '',
         moveCursorToEnd: newInline.length === 0,
         isMatchPreview: this.isMatchPreview_(match, selection.line),
       });
@@ -919,36 +1068,90 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
         return;
       }
 
-      const isPureCtrlEnter = this.shouldAppendDotComOnCtrlEnter() &&
-          e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey &&
-          this.controlKeyState !== ControlKeyState.DOWN_AND_CONSUMED;
+      // Ctrl+Enter only adds 'www.' and '.com' if Ctrl was pressed while the
+      // searchbox had focus and wasn't used for another key. E.g. not if Ctrl
+      // was held to focus the searchbox with Ctrl+L from the page, which the
+      // searchbox doesn't see. Other modifiers (Shift, Alt, Meta) don't prevent
+      // it; they only change the window open disposition.
+      const isCtrlEnter = this.shouldAppendDotComOnCtrlEnter() &&
+          !this.inKeywordMode && e.ctrlKey &&
+          this.controlKeyState === ControlKeyState.DOWN;
 
       e.preventDefault();
       if (this.handleVirtualFocusEnter(e)) {
         return;
       }
-      // If no new query's `results` are pending (though new async results for
-      // the current query may be pending), navigate. Otherwise, the user
-      // pressed enter after sending a new query that hasn't returned any
-      // results yet. Wait for the 1st results of the new query before
-      // navigating.
-      if (this.activeQueryId === -1 ||
-          this.result?.queryId === this.activeQueryId) {
+      const resultsPending = this.areResultsPending_();
+      if (isCtrlEnter) {
+        // Ctrl+Enter adds 'www.' and '.com' to the previewed match or the
+        // input, but not to the default match. If new results are pending, the
+        // preview is stale, so use the input.
+        const usePreview = !resultsPending &&
+            this.isMatchPreview_(this.selectedMatch, this.matchIndex);
+        this.openCtrlEnterMatch(usePreview ? this.matchIndex : -1, e);
+      } else if (!resultsPending) {
+        // If no new query's `results` are pending (though new async results for
+        // the current query may be pending), navigate.
         if (this.selectedMatch) {
-          if (isPureCtrlEnter) {
-            this.openCtrlEnterMatch(this.matchIndex);
-          } else {
-            this.navigateToMatch(this.matchIndex, e);
-          }
+          this.navigateToMatch(this.matchIndex, e);
         }
-      } else {
+      } else if (!this.pendingKeydownEvent_) {
         // User typed and pressed 'Enter' too quickly. Ignore this for now
-        // because the matches are stale. Navigate to the default match (if
-        // one exists) once the up-to-date matches arrive.
-        this.lastIgnoredEnterEvent_ = e;
-        // Unfreeze `activeQueryId` so pending query results are accepted.
+        // because the matches are stale. Navigate to the default match (if one
+        // exists) once the up-to-date matches arrive. Only queue events if
+        // there is no already queued event; we don't want a later
+        // <shift><enter> to replace the first <enter>. Unfreeze `activeQueryId`
+        // so pending query results are accepted. This must come first, since
+        // setting it clears `pendingKeydownEvent_`.
         this.activeQueryId = this.nextQueryId_ - 1;
+        this.pendingKeydownEvent_ = e;
       }
+    }
+
+    /**
+     * Whether the sync results for the current input haven't arrived yet.
+     */
+    private areResultsPending_(): boolean {
+      return this.activeQueryId !== -1 &&
+          this.result?.queryId !== this.activeQueryId;
+    }
+
+    /**
+     * Whether `e` should wait for the sync results for the latest input; see
+     * `pendingKeydownEvent_`.
+     * - 'Tab' on typed input waits for results so it can select the first match
+     *   instead of immediately moving native DOM focus.
+     * - 'Enter' pressed while another key press is already waiting (e.g.
+     *   `ccs<tab><enter>` or `fast<enter><enter>`) is dropped to avoid acting
+     *   on stale results. (The initial fast 'Enter' is queued in
+     *   `handleEnterNavigation_()`).
+     */
+    private shouldKeydownWaitForResults_(e: KeyboardEvent): boolean {
+      // TODO(crbug.com/583059054): Route the initial fast 'Enter' through here
+      //   too, so 'Enter' and 'Tab' share one freeze exception (see
+      //   `updateStateForKeydown()`), one queue site (instead of also
+      //   `handleEnterNavigation_()`), and one replay branch in
+      //   `onAutocompleteResultChanged()`. It must still not wait when it
+      //   triggers a virtual focus action or a pure Ctrl+Enter.
+      if (!this.areResultsPending_() || e.isComposing) {
+        return false;
+      }
+      if (e.key === 'Tab') {
+        // Tab only waits for typed input. Don't wait for:
+        // - Modifier keys (Ctrl/Alt/Meta+Tab) which are browser/OS tab and
+        //   window switching shortcuts.
+        // - On-focus queries (zero-prefix suggestions), where Tab is intended
+        //   to navigate away from the omnibox into page/toolbar controls.
+        // - Tabs from nested controls (e.g. voice search), which
+        //   `handleKeyNavigation()` leaves to native focus navigation. Waiting
+        //   would prevent it, and the replayed event's empty `composedPath()`
+        //   would make `isVirtualFocusEventTarget_()` misreport it.
+        return this.shouldTabWaitForResults() && !e.ctrlKey && !e.altKey &&
+            !e.metaKey && !this.lastQueryWasOnFocus_ &&
+            this.isVirtualFocusEventTarget_(e);
+      }
+      return e.key === 'Enter' && !!this.pendingKeydownEvent_ &&
+          !(this.multiLineEnabled && e.shiftKey);
     }
 
     async handleKeyNavigation(e: KeyboardEvent) {
@@ -1166,10 +1369,10 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       // Update the input.
       if (this.selectedMatch) {
         const newFill = this.computeMatchFillIntoEdit(this.selectedMatch);
-        const newInline = this.selectedMatchIndex === 0 &&
-                this.selectedMatch.allowedToBeDefaultMatch ?
-            this.selectedMatch.inlineAutocompletion :
-            '';
+        const isDefaultMatch = this.selectedMatchIndex === 0 &&
+            this.selectedMatch.allowedToBeDefaultMatch;
+        const newInline =
+            isDefaultMatch ? this.selectedMatch.inlineAutocompletion : '';
         const newFillEnd = newFill.length - newInline.length;
         const text = newFill.substr(0, newFillEnd);
         if (!this.keywordModeManager_.isInKeywordMode) {
@@ -1180,6 +1383,8 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
         this.getInputElement().setInput({
           text: text,
           inline: newInline,
+          additionalText: isDefaultMatch ? this.selectedMatch.additionalText :
+                                           '',
           moveCursorToEnd: newInline.length === 0,
           isMatchPreview: isMatchPreview,
         });
@@ -1347,7 +1552,7 @@ export interface SearchboxMixinInterface extends
   getDropdownElement(): SearchboxDropdownElement;
   getInputElement(): SearchboxInputElement;
   getWrapperElement(): HTMLElement;
-  handleKeyNavigation(e: KeyboardEvent): void;
+  handleKeyNavigation(e: KeyboardEvent): Promise<void>;
   handleVirtualFocusEnter(e: KeyboardEvent): boolean;
   handleVirtualFocusSpace(e: KeyboardEvent): boolean;
   getSelectionA11yLabel(
@@ -1362,15 +1567,16 @@ export interface SearchboxMixinInterface extends
   unfreezeActiveQueryId(): void;
 
   navigateToMatch(matchIndex: number, e: KeyboardEvent|MouseEvent): void;
-  onAutocompleteResultChanged(result: AutocompleteResult|null): void;
+  onAutocompleteResultChanged(result: AutocompleteResult|null): Promise<void>;
   onInputFocusChanged(e: CustomEvent<{value: string}>): void;
   onInputWrapperFocusout(e: FocusEvent): void;
-  onInputWrapperKeydown(e: KeyboardEvent): void;
+  updateStateForKeydown(e: KeyboardEvent): void;
+  onInputWrapperKeydown(e: KeyboardEvent): Promise<void>;
   onMatchClick(): void;
   onMatchFocusin(e: CustomEvent<number>): void;
   onKeywordClick(e: Event): void;
   openContextMenu(): void;
-  openCtrlEnterMatch(matchIndex: number): void;
+  openCtrlEnterMatch(matchIndex: number, e: KeyboardEvent): void;
   onSearchboxInputTextUpdated(e: CustomEvent<{
     value: string,
     isComposing: boolean,
@@ -1384,6 +1590,7 @@ export interface SearchboxMixinInterface extends
   getTabId(): number|null;
   shouldAppendDotComOnCtrlEnter(): boolean;
   shouldPreserveSelectionOnMatchDeletion(): boolean;
+  shouldTabWaitForResults(): boolean;
   updateInputForSelection(nextSelection: OmniboxPopupSelection, key: string):
       void;
 }

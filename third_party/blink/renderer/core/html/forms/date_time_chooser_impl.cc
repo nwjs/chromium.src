@@ -66,7 +66,7 @@ DateTimeChooserImpl::DateTimeChooserImpl(
   DCHECK(RuntimeEnabledFeatures::InputMultipleFieldsUIEnabled());
   DCHECK(client_);
   popup_ = chrome_client_->OpenPagePopup(this);
-  if (popup_) {
+  if (popup_ && HasOwnerElement()) {
     To<HTMLFormControlElement>(OwnerElement()).SetFreezeHoverForOpenPopup(true);
   }
   parameters_ = nullptr;
@@ -82,8 +82,14 @@ void DateTimeChooserImpl::Trace(Visitor* visitor) const {
 }
 
 void DateTimeChooserImpl::EndChooser() {
-  if (!popup_)
+  if (!popup_) {
+    if (client_) {
+      DateTimeChooserClient* client = client_;
+      client_ = nullptr;
+      client->DidEndChooser();
+    }
     return;
+  }
   if (chrome_client_) {
     chrome_client_->ClosePagePopup(popup_);
   }
@@ -264,6 +270,10 @@ void DateTimeChooserImpl::WriteDocument(SegmentedBuffer& data) {
   AddLiteral("</script></body>\n", data);
 }
 
+bool DateTimeChooserImpl::HasOwnerElement() const {
+  return client_ && client_->HasOwnerElement();
+}
+
 Element& DateTimeChooserImpl::OwnerElement() {
   return client_->OwnerElement();
 }
@@ -293,10 +303,16 @@ void DateTimeChooserImpl::CancelPopup() {
 }
 
 void DateTimeChooserImpl::DidClosePopup() {
-  To<HTMLFormControlElement>(OwnerElement()).SetFreezeHoverForOpenPopup(false);
-  DCHECK(client_);
+  if (HasOwnerElement()) {
+    To<HTMLFormControlElement>(OwnerElement())
+        .SetFreezeHoverForOpenPopup(false);
+  }
   popup_ = nullptr;
-  client_->DidEndChooser();
+  if (client_) {
+    DateTimeChooserClient* client = client_;
+    client_ = nullptr;
+    client->DidEndChooser();
+  }
 }
 
 void DateTimeChooserImpl::AdjustSettings(Settings& popup_settings) {

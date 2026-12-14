@@ -154,7 +154,6 @@ static_library("renderer") {
     "//components/continuous_search/renderer",
     "//components/country_codes",
     "//components/crx_file",
-    "//components/dom_distiller/content/renderer",
     "//components/facilitated_payments/content/renderer",
     "//components/facilitated_payments/core/features",
     "//components/feed:feature_list",
@@ -178,7 +177,7 @@ static_library("renderer") {
     "//components/page_load_metrics/renderer",
     "//components/paint_preview/buildflags",
     "//components/password_manager/core/common",
-    "//components/password_manager/core/common:features",
+    "//components/password_manager/core/common/remote_actor:features",
     "//components/pdf/common:constants",
     "//components/pdf/common:util",
     "//components/permissions:permissions_common",
@@ -210,6 +209,7 @@ static_library("renderer") {
     "//components/wallet/content/renderer",
     "//components/wallet/core/common:features",
     "//components/web_cache/renderer",
+    "//components/web_distiller/content/renderer",
     "//components/webapps/renderer",
     "//content/public/child",
     "//content/public/common",
@@ -369,8 +369,6 @@ static_library("renderer") {
       "accessibility/phrase_segmentation/tokenizer.h",
       "accessibility/read_anything/read_aloud_app_model.cc",
       "accessibility/read_anything/read_aloud_app_model.h",
-      "accessibility/read_anything/read_aloud_traversal_utils.cc",
-      "accessibility/read_anything/read_aloud_traversal_utils.h",
       "accessibility/read_anything/read_anything_app_controller.cc",
       "accessibility/read_anything/read_anything_app_controller.h",
       "accessibility/read_anything/read_anything_app_model.cc",
@@ -384,6 +382,7 @@ static_library("renderer") {
       "accessibility/read_anything/read_anything_readability_distiller.h",
       "accessibility/read_anything/read_anything_screen2x_distiller.cc",
       "accessibility/read_anything/read_anything_screen2x_distiller.h",
+      "accessibility/read_anything/read_anything_text_aligner.h",
       "media/chrome_speech_recognition_client.cc",
       "media/chrome_speech_recognition_client.h",
       "password_manager/remote_actor_credential_sharing_extension.cc",
@@ -393,6 +392,7 @@ static_library("renderer") {
     deps += [
       "//chrome/common/read_anything:mojo_bindings",
       "//chrome/renderer/webui_browser",
+      "//components/password_manager/core/common/remote_actor",
       "//components/record_replay/content/renderer",
       "//components/trusted_vault",
       "//services/screen_ai/buildflags",
@@ -474,28 +474,41 @@ if (!is_android) {
     deps = [
       ":renderer",
       "//base/test:test_support",
-      "//chrome/test:test_support_ui",
+      "//chrome/common",
+      "//chrome/common:non_code_constants",
+      "//chrome/common/read_anything:mojo_bindings",
       "//chrome/test/base:chrome_render_view_test",
       "//components/autofill/content/renderer",
       "//components/autofill/content/renderer:test_support",
+      "//components/autofill/core/common:test_support",
       "//components/commerce/content/renderer",
       "//components/commerce/core:commerce_constants",
       "//components/no_state_prefetch/renderer",
       "//components/optimization_guide/content/renderer",
+      "//components/resources:components_resources",
       "//components/safe_browsing/core/common/phishing_classifier",
       "//components/safe_browsing/core/common/proto:client_model_proto",
+      "//components/translate/content/common",
       "//components/translate/content/renderer",
+      "//components/translate/core/common",
+      "//components/variations",
       "//content/test:test_support",
       "//gin",
       "//services/strings",
       "//testing/gtest",
+
+      # tflite_config provides third_party/tflite/src/ include path, needed
+      # because :renderer headers transitively include tflite internal headers.
+      "//third_party/tflite",
     ]
 
     if (safe_browsing_mode == 1) {
-      sources += [ "safe_browsing/threat_dom_details_browsertest.cc" ]
+      sources +=
+          [ "safe_browsing/threat_details/threat_dom_details_browsertest.cc" ]
       deps += [
         "//components/safe_browsing/content/common:interfaces",
         "//components/safe_browsing/content/renderer",
+        "//components/safe_browsing/core/common:features",
       ]
 
       if (!is_mac) {
@@ -510,6 +523,7 @@ if (!is_android) {
           "//chrome/test/base:chrome_unit_test_suite",
           "//components/safe_browsing/content/renderer/phishing_classifier",
           "//components/safe_browsing/core/common/fbs:client_model",
+          "//net:test_support",
         ]
       }
     }
@@ -648,7 +662,6 @@ source_set("unit_tests") {
       "accessibility/phrase_segmentation/tokenized_sentence_unittest.cc",
       "accessibility/phrase_segmentation/tokenizer_unittest.cc",
       "accessibility/read_anything/read_aloud_app_model_unittest.cc",
-      "accessibility/read_anything/read_aloud_traversal_utils_unittest.cc",
       "accessibility/read_anything/read_anything_app_controller_unittest.cc",
       "accessibility/read_anything/read_anything_app_model_unittest.cc",
       "accessibility/read_anything/read_anything_node_utils_unittest.cc",
@@ -656,6 +669,8 @@ source_set("unit_tests") {
       "searchbox/searchbox_unittest.cc",
     ]
     deps += [
+      "//components/ukm:test_support",
+      "//services/metrics/public/cpp:ukm_builders",
       "//services/strings",
       "//third_party/fuzztest",
     ]

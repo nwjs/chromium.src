@@ -28,6 +28,8 @@ source_set("scene_activation_level") {
 
 source_set("scene_state_header") {
   sources = [
+    "chrome_connection_options.h",
+    "chrome_connection_options.mm",
     "connection_information.h",
     "scene_agent.h",
     "scene_controller.h",
@@ -103,6 +105,7 @@ source_set("scene") {
     "//components/enterprise/idle",
     "//components/feature_engagement/public",
     "//components/infobars/core",
+    "//components/password_manager/core/common/remote_actor:features",
     "//components/policy/core/common",
     "//components/prefs",
     "//components/prefs/ios",
@@ -135,6 +138,7 @@ source_set("scene") {
     "//ios/chrome/browser/app_store_rating/model",
     "//ios/chrome/browser/app_store_rating/model:features",
     "//ios/chrome/browser/appearance/ui_bundled",
+    "//ios/chrome/browser/authentication/account_switching_promo/model",
     "//ios/chrome/browser/authentication/age_mismatch_signout/coordinator:scene_agent",
     "//ios/chrome/browser/authentication/signin/fullscreen_promo/model",
     "//ios/chrome/browser/authentication/ui_bundled",
@@ -287,9 +291,12 @@ source_set("unit_tests") {
   deps = [
     ":scene",
     ":scene_state_header",
+    ":scene_state_observer",
     ":scene_testing",
     ":task_updater_scene_agent",
     "//base/test:test_support",
+    "//components/password_manager/core/browser/remote_actor",
+    "//components/password_manager/core/common/remote_actor:features",
     "//components/signin/public/identity_manager:test_support",
     "//components/supervised_user/test_support",
     "//components/sync:test_support",
@@ -317,6 +324,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/main/ui_bundled",
     "//ios/chrome/browser/menu/public",
     "//ios/chrome/browser/passwords/model/remote_actor",
+    "//ios/chrome/browser/passwords/model/remote_actor/proto",
     "//ios/chrome/browser/passwords/model/remote_actor/test:test_support",
     "//ios/chrome/browser/policy/model:policy_util",
     "//ios/chrome/browser/prerender/model",

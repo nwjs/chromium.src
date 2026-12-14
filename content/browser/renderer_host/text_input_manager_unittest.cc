@@ -34,7 +34,6 @@ class TextInputManagerTest : public RenderViewHostTestHarness {
   ~TextInputManagerTest() override = default;
 };
 
-#if BUILDFLAG(IS_WIN)
 class TestTextInputManagerObserver : public TextInputManager::Observer {
  public:
   void OnUpdateTextInputStateCalled(TextInputManager* text_input_manager,
@@ -48,6 +47,7 @@ class TestTextInputManagerObserver : public TextInputManager::Observer {
   int update_call_count_ = 0;
 };
 
+#if BUILDFLAG(IS_WIN)
 TEST_F(TextInputManagerTest, CustomPasswordFlagDoesNotRefocusNativePassword) {
   auto* view =
       static_cast<RenderWidgetHostViewBase*>(rvh()->GetWidget()->GetView());
@@ -274,6 +274,80 @@ TEST_F(TextInputManagerTest, UnfocusedChildFrameCannotBecomeActive) {
   EXPECT_EQ(main_rfh()->GetRenderWidgetHost(), manager->GetActiveWidget());
 }
 
+// Test that transitions in active_view_ (from nullptr to a focused view whose
+// TextInputState was already cached while unfocused, and from an active view to
+// nullptr when it loses focus) report did_update_state = true to observers even
+// when the view's TextInputState fields did not change.
+TEST_F(TextInputManagerTest, ActiveViewTransitionMarksStateUpdated) {
+  GURL parent_url("https://a.test/");
+  NavigationSimulator::CreateRendererInitiated(parent_url, main_rfh())
+      ->Commit();
+
+  auto* child_rfh = static_cast<RenderFrameHostImpl*>(
+      NavigationSimulator::NavigateAndCommitFromDocument(
+          GURL("https://b.test/"),
+          content::RenderFrameHostTester::For(main_rfh())
+              ->AppendChild("child")));
+
+  auto* main_view = static_cast<RenderWidgetHostViewBase*>(
+      main_rfh()->GetRenderWidgetHost()->GetView());
+  auto* child_view = static_cast<RenderWidgetHostViewBase*>(
+      child_rfh->GetRenderWidgetHost()->GetView());
+
+  TextInputManager* manager = main_view->GetTextInputManager();
+  ASSERT_TRUE(manager);
+
+  TestTextInputManagerObserver observer;
+  manager->AddObserver(&observer);
+
+  // 1. While main_rfh is focused, child_view (unfocused) reports EMAIL input
+  // state. Its state is cached, but active_view_ remains nullptr.
+  ui::mojom::TextInputState email_state;
+  email_state.type = ui::TEXT_INPUT_TYPE_EMAIL;
+  email_state.node_id = 1;
+  manager->UpdateTextInputState(child_view, email_state);
+  EXPECT_EQ(nullptr, manager->active_view_for_testing());
+  EXPECT_EQ(observer.update_call_count_, 1);
+  EXPECT_TRUE(observer.last_did_update_state_);
+
+  // 2. Focus moves to child_rfh and the user taps the same email input,
+  // sending the identical TextInputState. Because active_view_ transitions from
+  // nullptr to child_view, did_update_state must be true.
+  child_rfh->frame_tree_node()->frame_tree().SetFocusedFrame(
+      child_rfh->frame_tree_node(), nullptr);
+  email_state.show_ime_if_needed = true;
+  manager->UpdateTextInputState(child_view, email_state);
+  EXPECT_EQ(child_view, manager->active_view_for_testing());
+  EXPECT_EQ(observer.update_call_count_, 2);
+  EXPECT_TRUE(observer.last_did_update_state_);
+
+  // 3. Focus moves back to main_rfh while child_view sends another update with
+  // the same TextInputState. Because active_view_ transitions from child_view
+  // to nullptr, did_update_state must be true.
+  static_cast<RenderFrameHostImpl*>(main_rfh())
+      ->frame_tree_node()
+      ->frame_tree()
+      .SetFocusedFrame(
+          static_cast<RenderFrameHostImpl*>(main_rfh())->frame_tree_node(),
+          nullptr);
+  manager->UpdateTextInputState(child_view, email_state);
+  EXPECT_EQ(nullptr, manager->active_view_for_testing());
+  EXPECT_EQ(observer.update_call_count_, 3);
+  EXPECT_TRUE(observer.last_did_update_state_);
+
+  // 4. Focus returns to child_rfh again with the same cached TextInputState.
+  // active_view_ transitions from nullptr to child_view, so did_update_state
+  // must be true.
+  child_rfh->frame_tree_node()->frame_tree().SetFocusedFrame(
+      child_rfh->frame_tree_node(), nullptr);
+  manager->UpdateTextInputState(child_view, email_state);
+  EXPECT_EQ(child_view, manager->active_view_for_testing());
+  EXPECT_EQ(observer.update_call_count_, 4);
+  EXPECT_TRUE(observer.last_did_update_state_);
+
+  manager->RemoveObserver(&observer);
+}
+
 // Test that a popup widget's ability to become active depends on whether
 // its creator frame is focused.
 TEST_F(TextInputManagerTest, PopupActiveStateDependsOnCreatorFrameFocus) {
@@ -360,6 +434,50 @@ TEST_F(TextInputManagerTest, PopupActiveStateDependsOnCreatorFrameFocus) {
   manager->UpdateTextInputState(orphan_popup_view.get(), popup_state);
   EXPECT_EQ(popup_view.get(), manager->active_view_for_testing());
   EXPECT_EQ(popup_widget.get(), manager->GetActiveWidget());
+}
+
+// Test that a root (non-popup, non-child-frame) widget that is not the primary
+// main frame's widget, such as the main-frame widget of a page in the
+// back-forward cache or a prerendered page, is never considered focused and
+// cannot take over the active view. See crbug.com/574410501.
+TEST_F(TextInputManagerTest, NonPrimaryRootWidgetCannotBecomeActive) {
+  NavigationSimulator::CreateRendererInitiated(GURL("https://a.test/"),
+                                               main_rfh())
+      ->Commit();
+  auto* main_rfh_impl = static_cast<RenderFrameHostImpl*>(main_rfh());
+  auto* main_view = static_cast<RenderWidgetHostViewBase*>(
+      main_rfh()->GetRenderWidgetHost()->GetView());
+  TextInputManager* manager = main_view->GetTextInputManager();
+  ASSERT_TRUE(manager);
+
+  ui::mojom::TextInputState password_state;
+  password_state.type = ui::TEXT_INPUT_TYPE_PASSWORD;
+  manager->UpdateTextInputState(main_view, password_state);
+  ASSERT_EQ(main_view, manager->active_view_for_testing());
+
+  // A root widget sharing the WebContents delegate that is not the primary
+  // main frame's widget.
+  auto other_widget = RenderWidgetHostFactory::Create(
+      /*frame_tree=*/nullptr, main_rfh_impl->GetRenderWidgetHost()->delegate(),
+      viz::FrameSinkId(7, 7),
+      main_rfh_impl->GetSiteInstance()->group()->GetSafeRef(),
+      main_rfh()->GetProcess()->GetNextRoutingID(),
+      /*hidden=*/true,
+      /*renderer_initiated_creation=*/false);
+  auto other_view =
+      std::make_unique<TestRenderWidgetHostView>(other_widget.get());
+  ASSERT_EQ(WidgetType::kFrame, other_view->GetWidgetType());
+  ASSERT_EQ(manager, other_view->GetTextInputManager());
+
+  EXPECT_TRUE(manager->IsViewFocused(main_view));
+  EXPECT_FALSE(manager->IsViewFocused(other_view.get()));
+
+  ui::mojom::TextInputState text_state;
+  text_state.type = ui::TEXT_INPUT_TYPE_TEXT;
+  manager->UpdateTextInputState(other_view.get(), text_state);
+  EXPECT_EQ(main_view, manager->active_view_for_testing());
+  EXPECT_EQ(ui::TEXT_INPUT_TYPE_PASSWORD,
+            manager->GetTextInputTypeForViewForTesting(main_view));
 }
 
 class SelectionBoundsCountingObserver : public TextInputManager::Observer {

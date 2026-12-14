@@ -248,7 +248,7 @@
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "third_party/perfetto/include/perfetto/tracing/track_event_args.h"
 #include "ui/accessibility/ax_tree_update.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/events/base_event_utils.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
@@ -1107,8 +1107,6 @@ void FillMiscNavigationParams(
             cross_origin_isolation_key));
   }
 
-  navigation_params->reduced_accept_language =
-      WebString::FromAscii(commit_params.reduced_accept_language);
   navigation_params->enabled_client_hints.reserve(
       commit_params.enabled_client_hints.size());
   for (auto enabled_hint : commit_params.enabled_client_hints) {
@@ -1287,27 +1285,31 @@ content::mojom::WindowContainerType WindowFeaturesToContainerType(
   }
 }
 
-WindowOpenDisposition NavigationPolicyToDisposition(
+ui::mojom::WindowOpenDisposition NavigationPolicyToDisposition(
     WebNavigationPolicy policy) {
   switch (policy) {
     case blink::kWebNavigationPolicyDownload:
-      return WindowOpenDisposition::kSaveToDisk;
+      return ui::mojom::WindowOpenDisposition::kSaveToDisk;
     case blink::kWebNavigationPolicyCurrentTab:
-      return WindowOpenDisposition::kCurrentTab;
+      return ui::mojom::WindowOpenDisposition::kCurrentTab;
     case blink::kWebNavigationPolicyIgnore:
-      return WindowOpenDisposition::kCurrentTab;
+      // The patch intentionally maps the new kWebNavigationPolicyIgnore policy
+      // to a current-tab disposition so that the compilation unit remains
+      // valid; FrameLoader short-circuits this policy before it reaches the
+      // browser, so this value is never actually used for navigations.
+      return ui::mojom::WindowOpenDisposition::kCurrentTab;
     case blink::kWebNavigationPolicyNewBackgroundTab:
-      return WindowOpenDisposition::kNewBackgroundTab;
+      return ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
     case blink::kWebNavigationPolicyNewForegroundTab:
-      return WindowOpenDisposition::kNewForegroundTab;
+      return ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     case blink::kWebNavigationPolicyNewWindow:
-      return WindowOpenDisposition::kNewWindow;
+      return ui::mojom::WindowOpenDisposition::kNewWindow;
     case blink::kWebNavigationPolicyNewPopup:
-      return WindowOpenDisposition::kNewPopup;
+      return ui::mojom::WindowOpenDisposition::kNewPopup;
     case blink::kWebNavigationPolicyPictureInPicture:
-      return WindowOpenDisposition::kNewPictureInPicture;
+      return ui::mojom::WindowOpenDisposition::kNewPictureInPicture;
     case blink::kWebNavigationPolicySplitView:
-      return WindowOpenDisposition::kNewSplitView;
+      return ui::mojom::WindowOpenDisposition::kNewSplitView;
   }
   NOTREACHED() << "Unexpected WebNavigationPolicy";
 }
@@ -4544,10 +4546,6 @@ bool RenderFrameImpl::SwapOutAndDeleteThis(
   }
 
   if (!success) {
-    // The swap can fail when the frame is detached during swap (this can
-    // happen while running the unload handlers). When that happens, delete
-    // the proxy.
-    remote_frame->Close(blink::DetachReason::kFrameDeletion);
     return false;
   }
 
@@ -4850,9 +4848,10 @@ void RenderFrameImpl::DidObserveUserInteraction(
   }
 }
 
-void RenderFrameImpl::DidChangeCpuTiming(base::TimeDelta time) {
+void RenderFrameImpl::DidChangeCpuTiming(base::TimeDelta time,
+                                         base::TimeDelta ad_time) {
   for (auto& observer : observers_) {
-    observer.DidChangeCpuTiming(time);
+    observer.DidChangeCpuTiming(time, ad_time);
   }
 }
 
@@ -7185,22 +7184,23 @@ WebView* RenderFrameImpl::CreateNewWindow(
     params->pip_options = std::move(pip_mojom_opts);
   }
 
+  const bool is_ad_frame = GetWebFrame()->IsAdFrame();
+  const bool is_ad_script_in_stack = GetWebFrame()->IsAdScriptInStack();
   params->download_policy.ApplyDownloadFramePolicy(
       /*is_opener_navigation=*/false, request.HasUserGesture(),
       // `openee_can_access_opener_origin` only matters for opener navigations,
       // so its value here is irrelevant.
       /*openee_can_access_opener_origin=*/true,
-      !GetWebFrame()->IsAllowedToDownload(), GetWebFrame()->IsAdFrame(),
-      GetWebFrame()->IsAdScriptInStack());
+      !GetWebFrame()->IsAllowedToDownload(), is_ad_frame,
+      is_ad_script_in_stack);
 
   params->started_with_transient_activation = request.HasUserGesture();
-  params->started_by_ad =
-      GetWebFrame()->IsAdFrame() || GetWebFrame()->IsAdScriptInStack();
+  params->started_by_ad = is_ad_frame || is_ad_script_in_stack;
 
   // We preserve this information before sending the message since |params| is
   // moved on send.
-  bool is_background_tab =
-      params->disposition == WindowOpenDisposition::kNewBackgroundTab;
+  bool is_background_tab = params->disposition ==
+                           ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
 
   mojo::PendingAssociatedReceiver<mojom::Frame> pending_frame_receiver;
   params->frame_remote =

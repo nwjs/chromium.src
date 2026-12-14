@@ -107,7 +107,6 @@ const char* const kNonembeddedLowEntropySourceDenylist[] = {
     "PartitionAllocBackupRefPtrAndroid",
     "PartitionAllocMiracleObject",
     "PartitionAllocTighterAlignedAllocBound",
-    "PaymentHandlerDialogUseInitiatorInUrlLoadForAndroid",
     "PaymentRequestEnforceLNAWithClientSecurityState",
     "PreviewHandwritingGesture",
     "PrioritizeMainFrameNavigationNetworkResponse",

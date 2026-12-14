@@ -18,19 +18,20 @@
   --cr-searchbox-border-radius: 16px;
   --cr-searchbox-icon-size-in-searchbox: 18px;
   --cr-searchbox-icon-container-size: 32px;
-  --cr-searchbox-icon-left-position: 16px;
+  --cr-searchbox-icon-left-position: 9px;
   --cr-searchbox-icon-right-position: 0px;
   --cr-searchbox-icon-width: 26px;
-  --cr-searchbox-match-padding-inline-start: 16px;
+  --cr-searchbox-dropdown-header-padding-inline-start: 9px;
+  --cr-searchbox-match-padding-inline-start: 9px;
   --cr-searchbox-match-text-padding-inline-start: 8px;
   --cr-searchbox-voice-icon-offset: 16px;
   --cr-searchbox-voice-search-button-width: 0px;
   --cr-compose-button-width: 104px;
   --cr-searchbox-icon-spacing: 11px;
   --cr-composebox-background-color: var(--color-searchbox-background);
-  /* Easing and duration tokens for expand/collapse animations (300ms
+  /* Easing and duration tokens for expand/collapse animations (340ms
    * when expanded, overridden to 220ms when collapsed). */
-  --loomnibox-animation-duration: 300ms;
+  --loomnibox-animation-duration: 340ms;
   --loomnibox-animation-easing: cubic-bezier(0.2, 0, 0, 1);
   border: var(--cr-searchbox-border, 2px solid transparent);
   box-sizing: border-box;
@@ -93,21 +94,60 @@
 }
 
 #inputWrapper {
+  --cr-searchbox-dropdown-header-padding-inline-start: 9px;
+  --cr-searchbox-icon-left-position: 9px;
+  --cr-searchbox-match-padding-inline-start: 9px;
+  display: flex;
+  flex-direction: column;
+  height: auto;
+  isolation: isolate;
+  min-height: var(--cr-searchbox-height);
+  padding-top: 6px;
+  position: relative;
+  width: 100%;
+}
+
+/* Animate the pill/card surface independently so the Super G stays static at
+ * 16px in the 1-line pill, and on expand the card grows outward around the G
+ * and profile icon (-7px left/right via inset-inline-start/end; top expansion
+ * via #inputWrapper margin-top 8px -> padding-top 6px) to center-align G with
+ * the 32px match icons/thumbnails and 16px card inset below. */
+#inputWrapper::before {
   background: linear-gradient(
           var(--omnibox-inactive-hover-overlay, transparent),
           var(--omnibox-inactive-hover-overlay, transparent)),
       var(--color-searchbox-background);
   border-radius: var(--cr-searchbox-border-radius);
+  bottom: 0;
   box-shadow: 0 4px 20px 2px rgba(0, 0, 0, 0.25);
-  display: flex;
-  flex-direction: column;
-  height: auto;
-  min-height: var(--cr-searchbox-height);
-  padding-top: 6px;
-  position: relative;
+  content: '';
+  inset-inline-end: -7px;
+  inset-inline-start: -7px;
+  pointer-events: none;
+  position: absolute;
+  top: 0;
   transition: border-radius var(--loomnibox-animation-duration)
-      var(--loomnibox-animation-easing);
-  width: 100%;
+          var(--loomnibox-animation-easing),
+      inset-inline-end var(--loomnibox-animation-duration)
+          var(--loomnibox-animation-easing),
+      inset-inline-start var(--loomnibox-animation-duration)
+          var(--loomnibox-animation-easing);
+  z-index: -1;
+}
+
+/* search-animated-glow uses 'border-radius: inherit', which would inherit 0px
+ * from #inputWrapper now that the rounded surface lives on #inputWrapper::before. */
+search-animated-glow {
+  border-radius: var(--cr-searchbox-border-radius);
+  inset-inline-start: -7px;
+  top: 0;
+  width: calc(100% + 14px);
+  transition: border-radius var(--loomnibox-animation-duration)
+          var(--loomnibox-animation-easing),
+      inset-inline-start var(--loomnibox-animation-duration)
+          var(--loomnibox-animation-easing),
+      width var(--loomnibox-animation-duration)
+          var(--loomnibox-animation-easing);
 }
 
 :host([in-voice-search-mode]) #inputWrapper {
@@ -149,16 +189,26 @@ cr-searchbox-input {
   padding-inline-end: 0;
 }
 
+cr-searchbox-input::part(searchbox-input),
+#lensPlaceholder {
+  padding-inline: 7px;
+}
+
 cr-searchbox-input::part(searchbox-input) {
   align-self: center;
-  padding-inline: 7px;
   padding-top: 2px;
 }
 
 :host([multi-line-enabled])
-    cr-searchbox-input::part(searchbox-input) {
+    cr-searchbox-input::part(searchbox-input),
+:host([multi-line-enabled]) #lensPlaceholder {
   padding-bottom: 10px;
   padding-top: 12px;
+}
+
+:host([multi-line-enabled]) #lensPlaceholder {
+  align-content: start;
+  line-height: 24px;
 }
 
 cr-searchbox-input::part(searchbox-input)::selection {
@@ -187,15 +237,58 @@ cr-searchbox-input::part(searchbox-input)::selection {
       var(--cr-searchbox-icon-width) + var(--cr-compose-button-width));
 }
 
-cr-searchbox-input::part(searchbox-input)::placeholder {
+cr-searchbox-input::part(searchbox-input)::placeholder,
+#lensPlaceholder {
   color: var(--cr-composebox-input-placeholder-color,
-      var(--color-composebox-type-ahead));
+      var(--color-searchbox-placeholder));
   font-weight: 400;
 }
 
 /* cr-searchbox-input hides placeholder on focus by default; override here. */
 cr-searchbox-input::part(searchbox-input):focus::placeholder {
   visibility: visible;
+}
+
+/* Visually hide the native input/textarea placeholder text while the rich Lens
+ * placeholder overlay (with inline Google Lens icon) is displayed. Using
+ * visibility: hidden (matching searchbox_input.css) keeps inputEl.placeholder
+ * in the accessibility tree for screen readers without Forced Colors Mode
+ * overriding color: transparent back to GrayText. */
+cr-searchbox-input:has(#lensPlaceholder:not([hidden]))::part(
+    searchbox-input)::placeholder {
+  visibility: hidden;
+}
+
+#lensPlaceholder:not([hidden]) {
+  align-content: center;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#lensPlaceholder span {
+  -webkit-mask-image: url(//resources/cr_components/searchbox/icons/camera.svg);
+  -webkit-mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: 18px 18px;
+  background-color: currentColor;
+  display: inline-block;
+  height: 16px;
+  margin-inline-end: 4px;
+  vertical-align: -3px;
+  width: 16px;
+}
+
+@media (forced-colors: active) {
+  #lensPlaceholder {
+    color: GrayText;
+  }
+
+  #lensPlaceholder span {
+    background-color: GrayText;
+    forced-color-adjust: none;
+  }
 }
 
 :host([is-fusebox-enabled]) {
@@ -211,10 +304,10 @@ cr-searchbox-input::part(searchbox-input):focus::placeholder {
 --contextual-entrypoint-and-carousel-context-menu-container-padding-inline-start
   : 0px;
   --text-input-inline-start-spacing: 16px;
-  --cr-searchbox-match-padding-inline-start: 16px;
+  --cr-searchbox-match-padding-inline-start: 9px;
 
   /* Used in search-animated-glow-element. */
-  --search-animated-glow-drag-drop-placeholder-top: 16px;
+  --search-animated-glow-drag-drop-placeholder-top: 18px;
   --omnibox-everywhere-top-actions-top: 16px;
 }
 
@@ -278,7 +371,7 @@ cr-composebox-contextual-entrypoint-and-menu,
 
 :host([is-fusebox-enabled]) cr-searchbox-input {
   --cr-searchbox-icon-container-size: 32px;
-  --cr-searchbox-icon-left-position: 16px;
+  --cr-searchbox-icon-left-position: 9px;
   --cr-searchbox-icon-right-position: 0px;
 }
 
@@ -291,13 +384,19 @@ cr-composebox-contextual-entrypoint-and-menu,
 }
 
 :host([is-fusebox-enabled][is-dragging-file]) {
+  border-color: transparent;
   --cr-searchbox-compose-button-z-index: 99;
+}
+
+#inputWrapper:has(search-animated-glow[animation-state='dragging'])::before {
+  background: transparent;
 }
 
 :host([is-fusebox-enabled][is-dragging-file])
     cr-searchbox-input::part(searchbox-input),
 :host([is-fusebox-enabled][is-dragging-file])
     cr-searchbox-input::part(icon),
+:host([is-fusebox-enabled][is-dragging-file]) #lensPlaceholder,
 :host([is-fusebox-enabled][is-dragging-file])
     .searchbox-icon-button-container,
 :host([is-fusebox-enabled][is-dragging-file]) .searchbox-icon-button {
@@ -306,7 +405,7 @@ cr-composebox-contextual-entrypoint-and-menu,
 
 #composeButton::part(compose-button) {
   --cr-hover-background-color: transparent;
-  background-color: var(--color-sys-surface-container-high);
+  background-color: var(--color-composebox-context-entrypoint-background);
   color: var(--color-sys-on-surface);
 }
 
@@ -338,6 +437,7 @@ cr-composebox-contextual-entrypoint-and-menu,
 #bottomControls {
   padding-block-start: 4px;
   padding-block-end: 12px;
+  padding-inline-start: 5px;
 }
 
 #bottomControls #context {
@@ -374,6 +474,14 @@ cr-composebox-contextual-entrypoint-button,
   -webkit-app-region: no-drag;
 }
 
+/* Allow dragging the window from the search input when empty while preserving
+ * text selection once text or keyword mode is active. */
+:host([draggable-empty-input])
+    :not([in-keyword-mode])::part(searchbox-input):placeholder-shown {
+  -webkit-app-region: drag;
+  -webkit-user-drag: none;
+}
+
 cr-searchbox-input,
 cr-searchbox-input::part(searchbox-input) {
   cursor: text;
@@ -390,17 +498,30 @@ cr-searchbox-input::part(icon),
   height: var(--cr-searchbox-height, 48px);
 }
 
-/* Overrides the 16px default on :host when collapsed to a single-line pill. */
-:host(:not([dropdown-is-visible]):not([has-user-input])) {
-  --cr-searchbox-border-radius: calc(var(--cr-searchbox-height, 48px) / 2);
+/* Overrides the defaults when collapsed to a single-line pill. Set on
+ * #inputWrapper (not :host) so outer app.css --cr-searchbox-height: 48px
+ * cannot override the 44px collapsed pill height. */
+:host(:not([dropdown-is-visible]):not([has-user-input])) #inputWrapper {
+  --cr-searchbox-border-radius: 22px;
+  --cr-searchbox-height: 44px;
+  --cr-searchbox-input-height: 44px;
   --enterprise-profile-clearance: 24px;
   --loomnibox-animation-duration: 220ms;
-  --omnibox-everywhere-top-actions-top: 10px;
+  --omnibox-everywhere-top-actions-top: 8px;
+  --search-animated-glow-drag-drop-placeholder-top: 10px;
+  margin-top: 8px;
+  padding-top: 0;
 }
 
-:host(:not([dropdown-is-visible]):not([has-user-input])) #inputWrapper {
-  margin-top: 6px;
-  padding-top: 0;
+:host(:not([dropdown-is-visible]):not([has-user-input])) #inputWrapper::before {
+  inset-inline-end: 0;
+  inset-inline-start: 0;
+}
+
+:host(:not([dropdown-is-visible]):not([has-user-input])) search-animated-glow {
+  height: 100%;
+  inset-inline-start: 0;
+  width: 100%;
 }
 
 /* 48px profile offset + 3x28px buttons + 2x4px gaps + 8px clearance. */
@@ -414,9 +535,11 @@ cr-searchbox-input::part(icon),
 }
 
 :host(:not([dropdown-is-visible]):not([has-user-input]))
-    cr-searchbox-input::part(searchbox-input) {
-  height: var(--cr-searchbox-height, 48px);
+    cr-searchbox-input::part(searchbox-input),
+:host(:not([dropdown-is-visible]):not([has-user-input])) #lensPlaceholder {
+  height: var(--cr-searchbox-height, 44px);
   overflow: hidden;
+  padding-block: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -427,11 +550,17 @@ cr-searchbox-input::part(icon),
   display: none;
 }
 
+/* Pill-only; a focused button stays so ArrowDown on it doesn't drop focus. */
+:host(:is([dropdown-is-visible], [has-user-input]))
+    .searchbox-icon-button-container.overflow:not(:focus-within) {
+  display: none;
+}
+
 :host(:not([dropdown-is-visible]):not([has-user-input])) #bottomControls {
   inset-inline-end: 48px;
   padding: 0;
   position: absolute;
-  top: var(--omnibox-everywhere-top-actions-top, 10px);
+  top: var(--omnibox-everywhere-top-actions-top, 8px);
   width: auto;
 }
 
@@ -454,18 +583,6 @@ cr-searchbox-input::part(icon),
   display: block;
 }
 
-:host([has-expanded]:not([dropdown-is-visible]):not([has-user-input]))
-    #bottomControls,
-:host(:is([dropdown-is-visible], [has-user-input])) #composeButton {
-  animation: loomniboxTopControlsEnter var(--loomnibox-animation-duration)
-      var(--loomnibox-animation-easing);
-}
-
-:host(:is([dropdown-is-visible], [has-user-input])) #bottomControls {
-  animation: loomniboxBottomControlsExpand var(--loomnibox-animation-duration)
-      var(--loomnibox-animation-easing);
-}
-
 @keyframes loomniboxDropdownExpand {
   from {
     opacity: 0;
@@ -473,27 +590,9 @@ cr-searchbox-input::part(icon),
   }
 }
 
-/* Fades and slides controls up into the top row (#composeButton when expanding,
- * #bottomControls when collapsing back to the 1-line pill). */
-@keyframes loomniboxTopControlsEnter {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-}
-
-/* Counter-animates the vertical shift when #bottomControls moves from the
- * inline 1-line pill position to the 2-line expanded bottom row. */
-@keyframes loomniboxBottomControlsExpand {
-  from {
-    opacity: 0;
-    transform: translateY(-16px);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   :host,
-  :host(:not([dropdown-is-visible]):not([has-user-input])) {
+  :host(:not([dropdown-is-visible]):not([has-user-input])) #inputWrapper {
     --loomnibox-animation-duration: 0ms;
   }
 }

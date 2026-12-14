@@ -16,10 +16,12 @@
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/sequence_checker.h"
+#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/notifications/mac/mac_notification_provider_factory.h"
 #include "chrome/browser/notifications/mac/notification_utils.h"
+#include "chrome/services/mac_notifications/public/cpp/mac_notification_metrics.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
@@ -72,10 +74,16 @@ NotificationDispatcherMojo::~NotificationDispatcherMojo() = default;
 void NotificationDispatcherMojo::DisplayNotification(
     NotificationHandler::Type notification_type,
     Profile* profile,
-    const message_center::Notification& notification) {
+    const message_center::Notification& notification,
+    DisplayNotificationCallback callback) {
   no_notifications_checker_.Cancel();
   GetOrCreateService()->DisplayNotification(
-      CreateMacNotification(notification_type, profile, notification));
+      CreateMacNotification(notification_type, profile, notification),
+      WrapCallbackWithAsyncDefaultInvokeIfNotRun(
+          base::BindOnce(&NotificationDispatcherMojo::OnDisplayedNotification,
+                         weak_factory_.GetWeakPtr(), std::move(callback)),
+          mac_notifications::mojom::DisplayNotificationResult::
+              kConnectionFailed));
 }
 
 void NotificationDispatcherMojo::CloseNotificationWithId(
@@ -116,8 +124,10 @@ void NotificationDispatcherMojo::GetDisplayedNotificationsForProfileId(
     bool incognito,
     GetDisplayedNotificationsCallback callback) {
   if (HasNoDisplayedNotifications()) {
-    std::move(callback).Run(/*notification_ids=*/{},
-                            /*supports_synchronization=*/true);
+    std::move(callback).Run(
+        /*notification_ids=*/{},
+        /*supports_synchronization=*/displayed_notifications_state_ ==
+            DisplayedNotificationsState::kConfirmedEmpty);
     return;
   }
 
@@ -138,8 +148,10 @@ void NotificationDispatcherMojo::GetDisplayedNotificationsForProfileIdAndOrigin(
     const GURL& origin,
     GetDisplayedNotificationsCallback callback) {
   if (HasNoDisplayedNotifications()) {
-    std::move(callback).Run(/*notification_ids=*/{},
-                            /*supports_synchronization=*/true);
+    std::move(callback).Run(
+        /*notification_ids=*/{},
+        /*supports_synchronization=*/displayed_notifications_state_ ==
+            DisplayedNotificationsState::kConfirmedEmpty);
     return;
   }
 
@@ -233,7 +245,6 @@ void NotificationDispatcherMojo::OnServiceResponded() {
 void NotificationDispatcherMojo::OnServiceDisconnectedGracefully(
     ShutdownType shutdown_type) {
   base::TimeDelta elapsed = base::TimeTicks::Now() - service_start_time_;
-  const bool had_displayed_notifications = !HasNoDisplayedNotifications();
 
   // Log utility process runtime metrics to UMA.
   if (service_) {
@@ -279,11 +290,10 @@ void NotificationDispatcherMojo::OnServiceDisconnectedGracefully(
     next_service_restart_timer_delay_ = kInitialServiceRestartTimerDelay;
   }
 
-  // Once the restart delay has reached its maximum, only keep retrying if the
-  // provider wants indefinite retries.
+  // Only automatically restart providers that retry indefinitely (e.g.,
+  // banner/alert). App shims rely on on-demand relaunch.
   if (shutdown_type == ShutdownType::kUnexpected &&
-      (next_service_restart_timer_delay_ < kMaximumServiceRestartTimerDelay ||
-       provider_factory_->ShouldRetryIndefinitely())) {
+      provider_factory_->ShouldRetryIndefinitely()) {
     // Calling CheckIfServiceCanBeTerminated() will force a new connection
     // attempt. base::Unretained(this) is safe here because |this| owns
     // |service_restart_timer_|.
@@ -299,10 +309,36 @@ void NotificationDispatcherMojo::OnServiceDisconnectedGracefully(
     service_restart_timer_.Stop();
   }
 
+  // Only mark notifications as possibly displayed if this connection actually
+  // responded. For providers that don't retry indefinitely (app shims), give
+  // up on speculative relaunches (`kUnknown`) after two consecutive unexpected
+  // disconnects before first response: one retry absorbs races with a dying
+  // app shim host, while a second failure stops a broken shim from relaunching
+  // indefinitely without falsely confirming zero notifications.
+  if (shutdown_type == ShutdownType::kChromeInitiated) {
+    displayed_notifications_state_ =
+        DisplayedNotificationsState::kConfirmedEmpty;
+  } else if (service_first_response_time_.has_value()) {
+    displayed_notifications_state_ =
+        DisplayedNotificationsState::kMayHaveNotifications;
+  } else if (shutdown_type == ShutdownType::kUnexpected &&
+             !provider_factory_->ShouldRetryIndefinitely()) {
+    switch (displayed_notifications_state_) {
+      case DisplayedNotificationsState::kMayHaveNotifications:
+        displayed_notifications_state_ = DisplayedNotificationsState::
+            kMayHaveNotificationsAfterFailedReconnect;
+        break;
+      case DisplayedNotificationsState::
+          kMayHaveNotificationsAfterFailedReconnect:
+        displayed_notifications_state_ = DisplayedNotificationsState::kUnknown;
+        break;
+      case DisplayedNotificationsState::kUnknown:
+      case DisplayedNotificationsState::kConfirmedEmpty:
+        break;
+    }
+  }
+
   service_first_response_time_.reset();
-  may_have_displayed_notifications_ =
-      had_displayed_notifications &&
-      shutdown_type != ShutdownType::kChromeInitiated;
   no_notifications_checker_.Cancel();
   provider_.reset();
   service_.reset();
@@ -311,7 +347,10 @@ void NotificationDispatcherMojo::OnServiceDisconnectedGracefully(
 
 bool NotificationDispatcherMojo::HasNoDisplayedNotifications() const {
   return !service_ && !service_restart_timer_.IsRunning() &&
-         !may_have_displayed_notifications_;
+         (displayed_notifications_state_ ==
+              DisplayedNotificationsState::kUnknown ||
+          displayed_notifications_state_ ==
+              DisplayedNotificationsState::kConfirmedEmpty);
 }
 
 mac_notifications::mojom::MacNotificationService*
@@ -330,6 +369,25 @@ NotificationDispatcherMojo::GetOrCreateService() {
         base::Unretained(this), ShutdownType::kUnexpected));
   }
   return service_.get();
+}
+
+void NotificationDispatcherMojo::OnDisplayedNotification(
+    DisplayNotificationCallback callback,
+    mac_notifications::mojom::DisplayNotificationResult result) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Notifications.macOS.DisplayNotificationResult.",
+                    mac_notifications::MacNotificationStyleSuffix(
+                        provider_factory_->notification_style())}),
+      result);
+  if (result !=
+      mac_notifications::mojom::DisplayNotificationResult::kConnectionFailed) {
+    OnServiceResponded();
+    if (result !=
+        mac_notifications::mojom::DisplayNotificationResult::kSuccess) {
+      CheckIfServiceCanBeTerminated();
+    }
+  }
+  std::move(callback).Run(result);
 }
 
 void NotificationDispatcherMojo::DispatchGetNotificationsReply(

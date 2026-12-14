@@ -21,7 +21,6 @@
 #include "services/metrics/public/cpp/ukm_source.h"
 #include "testing/gtest/include/gtest/gtest-param-test.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
 
 namespace {
@@ -528,4 +527,19 @@ IN_PROC_BROWSER_TEST_F(JavascriptFrameworksUkmObserverBrowserTest,
   RunNoFrameworkVersionNotDetectedTest(
       "/page_load_metrics/framework-version-detection/"
       "not-detected-bad-values.html");
+}
+
+IN_PROC_BROWSER_TEST_F(JavascriptFrameworksUkmObserverBrowserTest,
+                       NoFrameworkVersionDetectedGetters) {
+  RunNoFrameworkVersionNotDetectedTest(
+      "/page_load_metrics/framework-version-detection/"
+      "not-detected-getters.html");
+}
+
+IN_PROC_BROWSER_TEST_F(JavascriptFrameworksUkmObserverBrowserTest,
+                       NextJSVersionDetectedRegExpExecOverride) {
+  RunSingleFrameworkVersionDetectionTest(
+      "/page_load_metrics/framework-version-detection/"
+      "nextjs-regexp-exec-override.html",
+      "NextJSVersion", std::make_pair(13, 3));
 }

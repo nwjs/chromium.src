@@ -33,6 +33,7 @@
 #import "components/remote_cocoa/app_shim/bridged_content_view.h"
 #import "components/remote_cocoa/app_shim/browser_native_widget_window_mac.h"
 #import "components/remote_cocoa/app_shim/context_menu_runner.h"
+#include "components/remote_cocoa/app_shim/features.h"
 #import "components/remote_cocoa/app_shim/mouse_capture.h"
 #import "components/remote_cocoa/app_shim/native_widget_mac_frameless_nswindow.h"
 #import "components/remote_cocoa/app_shim/native_widget_mac_nswindow.h"
@@ -41,6 +42,7 @@
 #include "components/remote_cocoa/app_shim/select_file_dialog_bridge.h"
 #import "components/remote_cocoa/app_shim/views_nswindow_delegate.h"
 #import "components/remote_cocoa/app_shim/window_move_loop.h"
+#import "components/remote_cocoa/app_shim/window_occlusion_checker_mac.h"
 #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/cert/x509_util_apple.h"
@@ -465,6 +467,7 @@ NativeWidgetNSWindowBridge::~NativeWidgetNSWindowBridge() {
   // that -[NSWindow close] is invoked on the hosted window before the
   // destructor is called.
   DCHECK(![window_ delegate]);
+  DCHECK(!is_tracked_by_occlusion_checker_);
   DCHECK(child_windows_.empty());
   DestroyContentView();
 }
@@ -531,6 +534,7 @@ void NativeWidgetNSWindowBridge::SetParent(uint64_t new_parent_id) {
     if (!was_allowing_screenshots || !ShouldAllowScreenshots()) {
       UpdateCaptureExclusion();
     }
+    UpdateWindowOcclusionTracking();
     return;
   }
 
@@ -551,6 +555,7 @@ void NativeWidgetNSWindowBridge::SetParent(uint64_t new_parent_id) {
   if (wants_to_be_visible_) {
     parent_->OrderChildren();
   }
+  UpdateWindowOcclusionTracking();
 }
 
 void NativeWidgetNSWindowBridge::CreateSelectFileDialog(
@@ -680,36 +685,24 @@ void NativeWidgetNSWindowBridge::InitWindow(
   if (params->modal_type == ui::mojom::ModalType::kWindow) {
     [window_ setMovable:NO];
   }
+  is_tooltip_ = params->is_tooltip;
   [window_ setIsTooltip:params->is_tooltip];
+  window_initialized_ = true;
+  UpdateWindowOcclusionTracking();
   CheckAndNotifyAllWorkspacesStateChanged();
 }
 
-void NativeWidgetNSWindowBridge::SetInitialBounds(
-    const gfx::Rect& new_bounds,
-    const gfx::Size& minimum_content_size) {
-  gfx::Rect adjusted_bounds = new_bounds;
-  if (new_bounds.IsEmpty()) {
-    // If a position is set, but no size, complain. Otherwise, a 1x1 window
-    // would appear there, which might be unexpected.
-    DCHECK(new_bounds.origin().IsOrigin())
-        << "Zero-sized windows not supported on Mac.";
-
-    // Otherwise, bounds is all zeroes. Cocoa will currently have the window at
-    // the bottom left of the screen. To support a client calling SetSize() only
-    // (and for consistency across platforms) put it at the top-left instead.
-    // Read back the current frame: it will be a 1x1 context rect but the frame
-    // size also depends on the window style.
-    NSRect frame_rect = [window_ frame];
-    adjusted_bounds = gfx::Rect(
-        gfx::Point(), gfx::Size(NSWidth(frame_rect), NSHeight(frame_rect)));
-  }
-  SetBounds(adjusted_bounds, minimum_content_size, std::nullopt);
-}
-
 void NativeWidgetNSWindowBridge::SetBounds(
-    const gfx::Rect& new_bounds,
+    const std::optional<gfx::Point>& origin,
+    const gfx::Size& size,
     const gfx::Size& minimum_content_size,
     const std::optional<gfx::Size>& maximum_content_size) {
+  // If no origin is specified, keep the top-left corner in place (rather than
+  // the bottom-left, which -[NSWindow setContentSize:] would do).
+  gfx::Rect new_bounds(
+      origin.value_or(gfx::ScreenRectFromNSRect([window_ frame]).origin()),
+      size);
+
   // Discard any pending live resizes.
   live_resize_.pending_window_frame = std::nullopt;
   live_resize_.queued_pending_window_frame = std::nullopt;
@@ -761,61 +754,6 @@ void NativeWidgetNSWindowBridge::SetBounds(
   if ([window_ isKeyWindow] && ![window_ isOnActiveSpace] &&
       [window_ screen] != previous_screen) {
     SetVisibilityState(WindowVisibilityState::kShowAndActivateWindow);
-  }
-}
-
-void NativeWidgetNSWindowBridge::SetSize(
-    const gfx::Size& new_size,
-    const gfx::Size& minimum_content_size) {
-  // Ensure the top-left corner stays in-place (rather than the bottom-left,
-  // which -[NSWindow setContentSize:] would do).
-  gfx::Rect new_window_bounds = gfx::ScreenRectFromNSRect([window_ frame]);
-  new_window_bounds.set_size(new_size);
-  SetBounds(new_window_bounds, minimum_content_size, std::nullopt);
-}
-
-void NativeWidgetNSWindowBridge::SetSizeAndCenter(
-    const gfx::Size& content_size,
-    const gfx::Size& minimum_content_size) {
-  gfx::Rect new_window_bounds = gfx::ScreenRectFromNSRect([window_ frame]);
-
-  new_window_bounds.set_size(content_size); //GetWindowSizeForClientSize(window_, content_size));
-  SetBounds(new_window_bounds, minimum_content_size, std::nullopt);
-
-  if (!parent_) {
-    // Note that this is not the precise center of screen, but it is the
-    // standard location for windows like dialogs to appear on screen for Mac.
-    [window_ center];
-  } else {
-    NSWindow* parent_window = parent_->ns_view().window;
-    NSRect parent_rect = [parent_window frame];
-    NSRect window_rect = [window_ frame];
-
-    // Clamp to the visible area of the screen where the parent window resides.
-    // This ensures the window stays within viewable bounds and respects
-    // the menu bar and dock.
-    NSScreen* screen = [parent_window screen];
-    if (screen) {
-      NSRect visible_frame = [screen visibleFrame];
-      parent_rect = NSIntersectionRect(parent_rect, visible_frame);
-
-      // Calculate the centered position relative to the parent's visible area.
-      CGFloat x = NSMidX(parent_rect) - window_rect.size.width / 2;
-      CGFloat y = NSMidY(parent_rect) - window_rect.size.height / 2;
-
-      // Ensure the child window stays completely within the visible frame,
-      // even if the parent's visible area is smaller than the child window.
-      x = std::max(x, NSMinX(visible_frame));
-      x = std::min(x, NSMaxX(visible_frame) - window_rect.size.width);
-
-      y = std::max(y, NSMinY(visible_frame));
-      y = std::min(y, NSMaxY(visible_frame) - window_rect.size.height);
-
-      [window_ setFrameOrigin:NSMakePoint(x, y)];
-    } else {
-      // Fallback if no screen is available.
-      [window_ center];
-    }
   }
 }
 
@@ -1051,7 +989,8 @@ void NativeWidgetNSWindowBridge::SetVisibilityState(
   DCHECK(wants_to_be_visible_);
 
   if (!ca_transaction_sync_suppressed_) {
-    if (base::FeatureList::IsEnabled(features::kAlphaInsteadOfCATransaction)) {
+    if (base::FeatureList::IsEnabled(
+            ::features::kAlphaInsteadOfCATransaction)) {
       // If the window isn't visible and a compositor frame for the window size
       // hasn't come in yet, keep the window effectively invisible via
       // `alphaValue`. It will be made visible when a correctly sized compositor
@@ -1276,6 +1215,7 @@ void NativeWidgetNSWindowBridge::SetCursor(const ui::Cursor& cursor) {
 void NativeWidgetNSWindowBridge::EnableImmersiveFullscreen(
     uint64_t fullscreen_overlay_widget_id,
     uint64_t tab_widget_id) {
+  CHECK(!immersive_transparent_titlebar_controller_);
   NativeWidgetNSWindowBridge* tab_widget_bridge = GetFromId(tab_widget_id);
   if (tab_widget_bridge) {
     NSWindow* tab_window = tab_widget_bridge->ns_window();
@@ -1304,8 +1244,30 @@ void NativeWidgetNSWindowBridge::EnableImmersiveFullscreen(
   }
 }
 
+void NativeWidgetNSWindowBridge::
+    EnableImmersiveFullscreenWithTransparentTitlebar() {
+  CHECK(!immersive_mode_controller_);
+  immersive_transparent_titlebar_controller_ =
+      std::make_unique<ImmersiveModeTransparentTitlebarControllerCocoa>(
+          window_,
+          // Unretained is safe: `this` owns the controller.
+          base::BindRepeating(&NativeWidgetNSWindowBridge::
+                                  OnImmersiveFullscreenTitlebarFrameChanged,
+                              base::Unretained(this)));
+  immersive_transparent_titlebar_controller_->Init();
+
+  // It is possible for the fullscreen transition to complete before the
+  // immersive mode controller is created. Mark the transition as complete as
+  // needed here.
+  if (!fullscreen_controller_.IsInFullscreenTransition() &&
+      fullscreen_controller_.GetTargetFullscreenState()) {
+    immersive_transparent_titlebar_controller_->FullscreenTransitionCompleted();
+  }
+}
+
 void NativeWidgetNSWindowBridge::DisableImmersiveFullscreen() {
   immersive_mode_controller_.reset();
+  immersive_transparent_titlebar_controller_.reset();
 }
 
 void NativeWidgetNSWindowBridge::UpdateToolbarVisibility(
@@ -1313,12 +1275,18 @@ void NativeWidgetNSWindowBridge::UpdateToolbarVisibility(
   if (immersive_mode_controller_) {
     immersive_mode_controller_->UpdateToolbarVisibility(style);
   }
+  if (immersive_transparent_titlebar_controller_) {
+    immersive_transparent_titlebar_controller_->UpdateToolbarVisibility(style);
+  }
 }
 
 void NativeWidgetNSWindowBridge::OnTopContainerViewBoundsChanged(
     const gfx::Rect& bounds) {
   if (immersive_mode_controller_) {
     immersive_mode_controller_->OnTopViewBoundsChanged(bounds);
+  }
+  if (immersive_transparent_titlebar_controller_) {
+    immersive_transparent_titlebar_controller_->OnTopViewBoundsChanged(bounds);
   }
 }
 
@@ -1339,6 +1307,10 @@ void NativeWidgetNSWindowBridge::ImmersiveFullscreenRevealUnlock() {
 
 bool NativeWidgetNSWindowBridge::ShouldUseCustomTitlebarHeightForFullscreen()
     const {
+  if (immersive_transparent_titlebar_controller_) {
+    return immersive_transparent_titlebar_controller_->is_initialized() &&
+           !immersive_transparent_titlebar_controller_->IsContentFullscreen();
+  }
   return immersive_mode_controller_ &&
          immersive_mode_controller_->is_initialized() &&
          immersive_mode_controller_->IsTabbed() &&
@@ -1353,6 +1325,11 @@ void NativeWidgetNSWindowBridge::OnImmersiveFullscreenToolbarRevealChanged(
 void NativeWidgetNSWindowBridge::OnImmersiveFullscreenMenuBarRevealChanged(
     float reveal_amount) {
   host_->OnImmersiveFullscreenMenuBarRevealChanged(reveal_amount);
+}
+
+void NativeWidgetNSWindowBridge::OnImmersiveFullscreenTitlebarFrameChanged(
+    const gfx::Rect& frame) {
+  host_->OnImmersiveFullscreenTitlebarFrameChanged(frame);
 }
 
 void NativeWidgetNSWindowBridge::OnAutohidingMenuBarHeightChanged(
@@ -1412,6 +1389,26 @@ void NativeWidgetNSWindowBridge::UpdateCaptureExclusion() {
 
   for (NativeWidgetNSWindowBridge* child : child_windows_) {
     child->UpdateCaptureExclusion();
+  }
+}
+
+void NativeWidgetNSWindowBridge::UpdateWindowOcclusionTracking() {
+  // Note: when this is false (e.g. `kTrackAllTopLevelWindowsForOcclusion` is
+  // disabled), windows containing a `WebContents` are still registered by
+  // `WebContentsViewCocoa`.
+  const bool should_track = window_initialized_ && window_ && !parent_ &&
+                            !is_tooltip_ &&
+                            base::FeatureList::IsEnabled(
+                                features::kTrackAllTopLevelWindowsForOcclusion);
+  if (should_track == is_tracked_by_occlusion_checker_) {
+    return;
+  }
+  is_tracked_by_occlusion_checker_ = should_track;
+  if (should_track) {
+    [[WindowOcclusionCheckerMac sharedInstance] addTrackedWindow:window_];
+  } else {
+    [[WindowOcclusionCheckerMac sharedInstanceIfCreated]
+        removeTrackedWindow:window_];
   }
 }
 
@@ -1519,6 +1516,9 @@ void NativeWidgetNSWindowBridge::OnWindowWillClose() {
   [show_animation_ stopAnimation];  // If set, calls OnShowAnimationComplete().
   CHECK(!show_animation_);
 
+  window_initialized_ = false;
+  UpdateWindowOcclusionTracking();
+
   [window_ setDelegate:nil];
   [window_ setBridge:nullptr];
 
@@ -1610,7 +1610,8 @@ void NativeWidgetNSWindowBridge::OnSpaceActivationMayHaveChanged() {
     OrderChildren();
   }
   bool is_visible_on_screen = window_.onActiveSpace;
-  if (base::FeatureList::IsEnabled(features::kDetectSpaceChangeViaOcclusion)) {
+  if (base::FeatureList::IsEnabled(
+          ::features::kDetectSpaceChangeViaOcclusion)) {
     is_visible_on_screen =
         is_visible_on_screen ||
         (([window_ occlusionState] & NSWindowOcclusionStateVisible) != 0);
@@ -1797,6 +1798,15 @@ void NativeWidgetNSWindowBridge::FullscreenControllerTransitionStart(
 void NativeWidgetNSWindowBridge::FullscreenControllerTransitionComplete(
     bool is_fullscreen) {
   DCHECK(!fullscreen_controller_.IsInFullscreenTransition());
+  // The titlebar transparency must be reset before the window enters
+  // fullscreen again, see ImmersiveModeTransparentTitlebarControllerCocoa.
+  // Reset it only once the window has left fullscreen, so that the titlebar
+  // doesn't turn opaque while it animates out. This is a no-op if the
+  // transparency was never set.
+  if (!is_fullscreen) {
+    ImmersiveModeTransparentTitlebarControllerCocoa::ResetTitlebarTransparency(
+        window_);
+  }
   UpdateWindowGeometry();
   UpdateWindowDisplay();
 
@@ -1806,6 +1816,9 @@ void NativeWidgetNSWindowBridge::FullscreenControllerTransitionComplete(
   host_->OnWindowFullscreenTransitionComplete(is_fullscreen);
   if (is_fullscreen && immersive_mode_controller_) {
     immersive_mode_controller_->FullscreenTransitionCompleted();
+  }
+  if (is_fullscreen && immersive_transparent_titlebar_controller_) {
+    immersive_transparent_titlebar_controller_->FullscreenTransitionCompleted();
   }
 }
 
@@ -1922,6 +1935,15 @@ bool NativeWidgetNSWindowBridge::IsWindowInLiveResize() {
 bool NativeWidgetNSWindowBridge::PostCapturedEvent(NSEvent* event) {
   [bridged_view_ processCapturedMouseEvent:event];
   return true;
+}
+
+void NativeWidgetNSWindowBridge::OnCursorDelegatingWindowBecameKey() {
+  if (!HasCapture() || !KeyWindowDelegatesCursorTo(window_)) {
+    return;
+  }
+  if (NSCursor* cursor = [window_delegate_ cursor]) {
+    [cursor set];
+  }
 }
 
 void NativeWidgetNSWindowBridge::OnMouseCaptureLost() {
@@ -2172,7 +2194,7 @@ void NativeWidgetNSWindowBridge::SetCALayerParams(
     // inform observers that the window's occlusion state has changed. AppKit
     // does not post notifications when `alphaValue` changes, so without this
     // notification, manual occlusion detection (e.g.
-    // WebContentsOcclusionCheckerMac) could miss that this window can now
+    // WindowOcclusionCheckerMac) could miss that this window can now
     // occlude other windows beneath it which is needed for glass frame.
     [[NSNotificationCenter defaultCenter]
         postNotificationName:NSWindowDidChangeOcclusionStateNotification
@@ -2393,7 +2415,7 @@ void NativeWidgetNSWindowBridge::UpdateWindowGeometry() {
   CheckAndNotifyAllWorkspacesStateChanged();
 
   if (content_resized && window_.visible && !ca_transaction_sync_suppressed_) {
-    if (!base::FeatureList::IsEnabled(features::kAsyncLiveResize)) {
+    if (!base::FeatureList::IsEnabled(::features::kAsyncLiveResize)) {
       ui::CATransactionCoordinator::Get().Synchronize();
     }
   }

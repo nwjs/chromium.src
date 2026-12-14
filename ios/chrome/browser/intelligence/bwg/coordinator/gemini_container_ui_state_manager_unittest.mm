@@ -551,11 +551,13 @@ TEST_F(GeminiContainerUIStateManagerTest, TestUpdateDetent) {
 TEST_F(GeminiContainerUIStateManagerTest, TestReset) {
   [state_manager_ setupInitialUIStateWithConversation:NO];
   state_manager_.hasConversation = YES;
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:YES];
   [state_manager_ reset];
   EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown, state_manager_.viewMode);
   EXPECT_EQ(ios::provider::GeminiClientMode::kUnknown,
             state_manager_.processingStatus);
   EXPECT_FALSE(state_manager_.hasConversation);
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
 }
 
 // Tests that shouldBeDismissed returns YES only when Floaty is minimized in
@@ -697,4 +699,142 @@ TEST_F(GeminiContainerUIStateManagerTest,
   EXPECT_TRUE(delegate_.lastUIState.hasGrabber);
   EXPECT_TRUE(delegate_.lastUIState.zeroStateVisible);
   EXPECT_FALSE(state_manager_.hasConversation);
+}
+
+// Tests that an auto-submit flow starts minimized without a grabber, stays
+// minimized during `kThinking`, expands to medium on `kResponding`, and falls
+// back to zero state if an error arrives before `kThinking`.
+TEST_F(GeminiContainerUIStateManagerTest, TestAutoSubmitLifecycle) {
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  EXPECT_EQ(1, delegate_.changeCount);
+  EXPECT_EQ(AssistantContainerDetent::kMinimized, delegate_.lastUIState.detent);
+  EXPECT_FALSE(delegate_.lastUIState.hasGrabber);
+  EXPECT_FALSE(delegate_.lastUIState.zeroStateVisible);
+  EXPECT_FALSE(state_manager_.hasConversation);
+  EXPECT_EQ(ios::provider::GeminiViewMode::kFloaty, state_manager_.viewMode);
+  EXPECT_EQ(ios::provider::GeminiClientMode::kUnknown,
+            state_manager_.processingStatus);
+
+  [delegate_ reset];
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kThinking
+                             error:nil];
+  EXPECT_EQ(1, delegate_.changeCount);
+  EXPECT_EQ(AssistantContainerDetent::kMinimized, delegate_.lastUIState.detent);
+  EXPECT_FALSE(delegate_.lastUIState.hasGrabber);
+  EXPECT_FALSE(delegate_.lastUIState.zeroStateVisible);
+  EXPECT_TRUE(state_manager_.hasConversation);
+
+  [delegate_ reset];
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kResponding
+                             error:nil];
+  EXPECT_EQ(1, delegate_.changeCount);
+  EXPECT_EQ(AssistantContainerDetent::kMedium, delegate_.lastUIState.detent);
+  EXPECT_TRUE(delegate_.lastUIState.hasGrabber);
+  EXPECT_FALSE(delegate_.lastUIState.zeroStateVisible);
+
+  // If an error arrives before reaching `kThinking`, fall back to zero state.
+  [state_manager_ reset];
+  [delegate_ reset];
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  [delegate_ reset];
+  NSError* error = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
+  [state_manager_
+      transitionToProcessingStatus:ios::provider::GeminiClientMode::kDormant
+                             error:error];
+  EXPECT_EQ(1, delegate_.changeCount);
+  EXPECT_EQ(AssistantContainerDetent::kMedium, delegate_.lastUIState.detent);
+  EXPECT_TRUE(delegate_.lastUIState.hasGrabber);
+  EXPECT_TRUE(delegate_.lastUIState.zeroStateVisible);
+}
+
+// Tests that starting minimized for auto-submit does not trigger dismissal
+// under `kChromeNextIa` while awaiting thinking, and resumes dismissing in
+// zero state after starting a new chat.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestAutoSubmitDoesNotDismissBeforeThinkingWithChromeNextIa) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kAssistantContainer, kIOSGeminiBottomSheetMigration, kChromeNextIa}, {});
+
+  [state_manager_ setupInitialUIStateForAutoSubmit];
+  ASSERT_EQ(AssistantContainerDetent::kMinimized,
+            state_manager_.currentUIState.detent);
+  EXPECT_FALSE([state_manager_ shouldBeDismissed]);
+
+  [state_manager_ handleNewChat];
+  EXPECT_TRUE([state_manager_ shouldBeDismissed]);
+}
+
+// Tests that entry-point and personalization-notice suggestion chip suppression
+// are independent and cleared by `handleNewChat` and `reset`.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestZeroStateSuggestionChipsSuppressionClearedByNewChatAndReset) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kAppSwitcherAISummarization, kPageActionMenu}, {});
+
+  ASSERT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Non-suppressing entry points do not suppress chips.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::OverflowMenu];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Entry-point suppression is cleared by `handleNewChat`.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handleNewChat];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // `AtMemorySearch` also suppresses chips until `handleNewChat` or a
+  // non-suppressing entry point update.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AtMemorySearch];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::OverflowMenu];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Dismissing the personalization notice does not clear entry-point
+  // suppression.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:YES];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:NO];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handleNewChat];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Starting a new chat does not clear personalization-notice suppression.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:YES];
+  [state_manager_ handleNewChat];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:NO];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // `reset` clears entry-point suppression as well.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ reset];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+}
+
+// Tests that `AppSwitcherAISummarization` does not suppress zero-state
+// suggestion chips when `kAppSwitcherAISummarization` is disabled.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestAppSwitcherDoesNotSuppressSuggestionChipsWhenDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kPageActionMenu},
+                                       {kAppSwitcherAISummarization});
+
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
 }

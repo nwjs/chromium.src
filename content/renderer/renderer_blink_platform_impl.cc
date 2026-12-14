@@ -1022,10 +1022,17 @@ void RendererBlinkPlatformImpl::WorkerContextCreated(
       NwScriptStateSlot* data =
           worker->GetAlignedPointerFromEmbedderData<NwScriptStateSlot>(
               isolate, 2, kScriptStateTag); //v8ContextPerContextDataIndex
+      // NW.js needs embedder data slots beyond V8_EMBEDDER_DATA_ARRAY_SIZE
+      // (index 50 holds the security token marker), but V8 deprecated the
+      // only setters that grow the array in favour of non-growing ones, so
+      // silence the deprecation locally.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
       new_node_context->SetAlignedPointerInEmbedderData(2, data,
                                                         kScriptStateTag);
       new_node_context->SetAlignedPointerInEmbedderData(
           50, (void*)0x08110800, v8::kEmbedderDataTypeTagDefault);
+#pragma GCC diagnostic pop
 
       v8::MicrotasksScope microtasks(new_node_context, v8::MicrotasksScope::kDoNotRunMicrotasks);
 
@@ -1048,9 +1055,14 @@ void RendererBlinkPlatformImpl::WorkerContextCreated(
           v8::Script::Compile(new_node_context, v8::String::NewFromUtf8(isolate, main_script.c_str(), v8::NewStringType::kNormal).ToLocalChecked()).ToLocalChecked();
         std::ignore = script->Run(new_node_context);
       }
+      // Index 32 is beyond V8_EMBEDDER_DATA_ARRAY_SIZE, which only the
+      // deprecated growing setter supports.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
       worker->SetAlignedPointerInEmbedderData(
           NODE_CONTEXT_EMBEDDER_DATA_INDEX, g_get_node_env_fn(),
           kNodePerContextDataTag);
+#pragma GCC diagnostic pop
       worker->SetSecurityToken(new_node_context->GetSecurityToken());
 
       v8::Handle<v8::Object> nw = v8::Object::New(isolate);

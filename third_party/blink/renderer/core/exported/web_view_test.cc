@@ -132,6 +132,7 @@
 #include "third_party/blink/renderer/core/loader/empty_clients.h"
 #include "third_party/blink/renderer/core/loader/frame_load_request.h"
 #include "third_party/blink/renderer/core/loader/interactive_detector.h"
+#include "third_party/blink/renderer/core/page/autoscroll_controller.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/context_menu_controller.h"
 #include "third_party/blink/renderer/core/page/drag_actions.h"
@@ -178,6 +179,7 @@
 #include "ui/base/cursor/mojom/cursor_type.mojom-blink.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom-blink.h"
 #include "ui/base/mojom/menu_source_type.mojom-blink.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
@@ -801,6 +803,43 @@ TEST_F(WebViewTest, PlatformColorsChangedOnDeviceEmulation) {
   EXPECT_EQ(original, OutlineColor(span1));
   EXPECT_EQ(original, OutlineColor(span2));
   EXPECT_EQ(original, OutlineColor(span3));
+}
+
+TEST_F(WebViewTest, UpdateColorProvidersInvalidatesOnlyTargetPage) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kThemeChangeOptimizationV2);
+
+  WebViewImpl* web_view_1 = web_view_helper_.Initialize();
+  frame_test_helpers::WebViewHelper web_view_helper_2;
+  WebViewImpl* web_view_2 = web_view_helper_2.Initialize();
+
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(web_view_1->MainFrameImpl(),
+                                     "<div>Page 1</div>", base_url);
+  frame_test_helpers::LoadHTMLString(web_view_2->MainFrameImpl(),
+                                     "<div>Page 2</div>", base_url);
+
+  web_view_1->MainFrameViewWidget()->UpdateAllLifecyclePhases(
+      DocumentUpdateReason::kTest);
+  web_view_2->MainFrameViewWidget()->UpdateAllLifecyclePhases(
+      DocumentUpdateReason::kTest);
+
+  Document& doc_1 = *web_view_1->MainFrameImpl()->GetFrame()->GetDocument();
+  Document& doc_2 = *web_view_2->MainFrameImpl()->GetFrame()->GetDocument();
+  ASSERT_FALSE(doc_1.NeedsLayoutTreeUpdate());
+  ASSERT_FALSE(doc_2.NeedsLayoutTreeUpdate());
+
+  ColorProviderColorMaps color_maps = ColorProviderColorMaps::CreateDefault();
+  color_maps
+      .light_colors_map[color::mojom::RendererColorId::kColorCssSystemBtnFace] =
+      SK_ColorRED;
+
+  web_view_1->UpdateColorProviders(color_maps);
+
+  EXPECT_TRUE(doc_1.NeedsLayoutTreeUpdate());
+  EXPECT_TRUE(doc_1.GetLayoutView()->ShouldCheckForPaintInvalidation());
+  EXPECT_FALSE(doc_2.NeedsLayoutTreeUpdate());
+  EXPECT_FALSE(doc_2.GetLayoutView()->ShouldCheckForPaintInvalidation());
 }
 
 TEST_F(WebViewTest, ActiveState) {
@@ -2033,10 +2072,13 @@ TEST_F(WebViewTest, ExplicitlyTargetedComposition) {
   WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
   Vector<ui::ImeTextSpan> empty_ime_text_spans;
 
+  gfx::Range composition_range = gfx::Range::InvalidRange();
   widget->SetComposition("hello", empty_ime_text_spans, gfx::Range(), 0, 0,
                          mojom::blink::ImeState::kNone,
-                         DOMNodeIdType(input2->GetDomNodeId()));
+                         DOMNodeIdType(input2->GetDomNodeId()),
+                         composition_range);
 
+  EXPECT_EQ(gfx::Range(0, 5), composition_range);
   EXPECT_EQ("helloInput 2", To<Element>(input2)->innerText().Utf8());
   EXPECT_EQ(input1, document->FocusedElement());
 }
@@ -2064,10 +2106,13 @@ TEST_F(WebViewTest, ExplicitlyTargetedCompositionTextArea) {
   WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
   Vector<ui::ImeTextSpan> empty_ime_text_spans;
 
+  gfx::Range composition_range = gfx::Range::InvalidRange();
   widget->SetComposition("hello", empty_ime_text_spans, gfx::Range(), 0, 0,
                          mojom::blink::ImeState::kNone,
-                         DOMNodeIdType(input2->GetDomNodeId()));
+                         DOMNodeIdType(input2->GetDomNodeId()),
+                         composition_range);
 
+  EXPECT_EQ(gfx::Range(0, 5), composition_range);
   EXPECT_EQ("helloInput 2", To<HTMLTextAreaElement>(input2)->Value().Utf8());
   EXPECT_EQ(input1, document->FocusedElement());
 }
@@ -2128,12 +2173,394 @@ TEST_F(WebViewTest, ExplicitlyTargetedSetCompositionWithNoFocus) {
   WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
   Vector<ui::ImeTextSpan> empty_ime_text_spans;
 
+  gfx::Range composition_range = gfx::Range::InvalidRange();
   widget->SetComposition("hello", empty_ime_text_spans, gfx::Range(), 0, 0,
                          mojom::blink::ImeState::kNone,
-                         DOMNodeIdType(input2->GetDomNodeId()));
+                         DOMNodeIdType(input2->GetDomNodeId()),
+                         composition_range);
 
+  EXPECT_EQ(gfx::Range(0, 5), composition_range);
   EXPECT_EQ("helloInput 2", To<Element>(input2)->innerText().Utf8());
   EXPECT_EQ(nullptr, document->FocusedElement());
+}
+
+TEST_F(WebViewTest, ExplicitlyTargetedCompositionReplacementRange) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(),
+                                     "<textarea id='input1'>Input 1</textarea>"
+                                     "<textarea id='input2'>Input 2</textarea>",
+                                     base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  Element* input1 = document->getElementById(AtomicString("input1"));
+  Element* input2 = document->getElementById(AtomicString("input2"));
+
+  ASSERT_TRUE(input1);
+  ASSERT_TRUE(input2);
+
+  // Focus input1 so that targeting input2 temporarily moves focus and then
+  // restores focus to input1 (which commits the composition in input2 when
+  // input2 blurs).
+  input1->Focus();
+  EXPECT_EQ(input1, document->FocusedElement());
+
+  WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
+  WebInputMethodController* controller =
+      widget->GetActiveWebInputMethodController();
+  ASSERT_TRUE(controller);
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+  DOMNodeIdType target_id(input2->GetDomNodeId());
+
+  gfx::Range composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition(
+      "hello", empty_ime_text_spans, gfx::Range::InvalidRange(), 5, 5,
+      mojom::blink::ImeState::kNone, target_id, composition_range);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ(gfx::Range(0, 5), composition_range);
+  EXPECT_EQ("helloInput 2", To<HTMLTextAreaElement>(input2)->Value().Utf8());
+  EXPECT_EQ(input1, document->FocusedElement());
+
+  // Passing `composition_range` as `replacement_range` replaces the committed
+  // text from the first composition rather than duplicating it.
+  gfx::Range second_composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition("hello world", empty_ime_text_spans, composition_range,
+                         11, 11, mojom::blink::ImeState::kNone, target_id,
+                         second_composition_range);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ(gfx::Range(0, 11), second_composition_range);
+  EXPECT_EQ("hello worldInput 2",
+            To<HTMLTextAreaElement>(input2)->Value().Utf8());
+
+  widget->CommitText("hi there!", empty_ime_text_spans,
+                     second_composition_range, 0, target_id);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ("hi there!Input 2",
+            To<HTMLTextAreaElement>(input2)->Value().Utf8());
+  EXPECT_EQ(input1, document->FocusedElement());
+}
+
+TEST_F(WebViewTest, ExplicitlyTargetedCompositionPunctuationFilteringInput) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<input type='text' id='input'>"
+      "<script>"
+      "  const input = document.getElementById('input');"
+      "  input.addEventListener('input', () => {"
+      "    input.value = input.value.replace(/\\p{P}/gu, '');"
+      "  });"
+      "</script>",
+      base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  auto* input =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input")));
+  ASSERT_TRUE(input);
+
+  input->Focus();
+  EXPECT_EQ(input, document->FocusedElement());
+
+  WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
+  WebInputMethodController* controller =
+      widget->GetActiveWebInputMethodController();
+  ASSERT_TRUE(controller);
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+  DOMNodeIdType target_id(input->GetDomNodeId());
+
+  gfx::Range composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition("1?", empty_ime_text_spans, gfx::Range::InvalidRange(),
+                         2, 2, mojom::blink::ImeState::kNone, target_id,
+                         composition_range);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ(gfx::Range(0, 1), composition_range);
+  EXPECT_EQ("1", input->Value().Utf8());
+
+  gfx::Range second_composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition("1?2!", empty_ime_text_spans, composition_range, 4, 4,
+                         mojom::blink::ImeState::kNone, target_id,
+                         second_composition_range);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ(gfx::Range(0, 2), second_composition_range);
+  EXPECT_EQ("12", input->Value().Utf8());
+
+  widget->CommitText("1?2!3.4", empty_ime_text_spans, second_composition_range,
+                     0, target_id);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ("1234", input->Value().Utf8());
+}
+
+TEST_F(WebViewTest, ExplicitlyTargetedCompositionReplacesSelection) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<input type='text' id='input' value='Prefix ReplaceMe Suffix'>"
+      "<script>"
+      "  const input = document.getElementById('input');"
+      "  input.addEventListener('input', () => {"
+      "    input.value = input.value.replace(/\\p{P}/gu, '');"
+      "  });"
+      "</script>",
+      base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  auto* input =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input")));
+  ASSERT_TRUE(input);
+
+  // Select "ReplaceMe" (offsets 7..16) so that starting a new composition
+  // replaces a non-empty selection.
+  input->Focus();
+  input->SetSelectionRange(7, 16);
+
+  WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
+  WebInputMethodController* controller =
+      widget->GetActiveWebInputMethodController();
+  ASSERT_TRUE(controller);
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+  DOMNodeIdType target_id(input->GetDomNodeId());
+
+  gfx::Range composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition("1?", empty_ime_text_spans, gfx::Range::InvalidRange(),
+                         2, 2, mojom::blink::ImeState::kNone, target_id,
+                         composition_range);
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ(gfx::Range(7, 8), composition_range);
+  EXPECT_EQ("Prefix 1 Suffix", input->Value().Utf8());
+
+  widget->CommitText("123", empty_ime_text_spans, composition_range, 0,
+                     target_id);
+  EXPECT_EQ("Prefix 123 Suffix", input->Value().Utf8());
+}
+
+TEST_F(WebViewTest, ExplicitlyTargetedCompositionPageChangesFocus) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<input type='text' id='input1' value='Prefix '>"
+      "<input type='text' id='input2'>"
+      "<script>"
+      "  const input1 = document.getElementById('input1');"
+      "  const input2 = document.getElementById('input2');"
+      "  input1.addEventListener('input', () => {"
+      "    input2.focus();"
+      "  }, { once: true });"
+      "</script>",
+      base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  auto* input1 =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input1")));
+  auto* input2 =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input2")));
+  ASSERT_TRUE(input1);
+  ASSERT_TRUE(input2);
+
+  input1->Focus();
+  input1->SetSelectionRange(7, 7);
+  EXPECT_EQ(input1, document->FocusedElement());
+
+  WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
+  WebInputMethodController* controller =
+      widget->GetActiveWebInputMethodController();
+  ASSERT_TRUE(controller);
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+  DOMNodeIdType target_id(input1->GetDomNodeId());
+
+  gfx::Range composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition(
+      "hello", empty_ime_text_spans, gfx::Range::InvalidRange(), 5, 5,
+      mojom::blink::ImeState::kNone, target_id, composition_range);
+  EXPECT_EQ(input2, document->FocusedElement());
+  EXPECT_TRUE(controller->CompositionRange().IsEmpty());
+  EXPECT_EQ(gfx::Range(7, 12), composition_range);
+  EXPECT_EQ("Prefix hello", input1->Value().Utf8());
+
+  widget->CommitText("hi there", empty_ime_text_spans, composition_range, 0,
+                     target_id);
+  EXPECT_EQ(input2, document->FocusedElement());
+  EXPECT_EQ("Prefix hi there", input1->Value().Utf8());
+  EXPECT_EQ("", input2->Value().Utf8());
+}
+
+TEST_F(WebViewTest, ExplicitlyTargetedCompositionNonEditable) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<input type='text' id='input' value='Prefix ' readonly>", base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  auto* input =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input")));
+  ASSERT_TRUE(input);
+
+  input->Focus();
+  input->SetSelectionRange(7, 7);
+
+  WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+  DOMNodeIdType target_id(input->GetDomNodeId());
+
+  gfx::Range composition_range = gfx::Range::InvalidRange();
+  EXPECT_FALSE(widget->SetComposition(
+      "hello", empty_ime_text_spans, gfx::Range::InvalidRange(), 5, 5,
+      mojom::blink::ImeState::kNone, target_id, composition_range));
+  EXPECT_FALSE(composition_range.IsValid());
+  EXPECT_EQ("Prefix ", input->Value().Utf8());
+
+  EXPECT_FALSE(widget->SetComposition(
+      "hello", empty_ime_text_spans, gfx::Range(0, 6), 5, 5,
+      mojom::blink::ImeState::kNone, target_id, composition_range));
+  EXPECT_FALSE(composition_range.IsValid());
+  EXPECT_EQ("Prefix ", input->Value().Utf8());
+}
+
+TEST_F(WebViewTest,
+       ExplicitlyTargetedCompositionPageChangesFocusBeforeInsertion) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<input type='text' id='input1' value='Prefix Suffix'>"
+      "<input type='text' id='input2'>"
+      "<script>"
+      "  const input1 = document.getElementById('input1');"
+      "  const input2 = document.getElementById('input2');"
+      "  input1.addEventListener('beforeinput', () => {"
+      "    input2.focus();"
+      "  }, { once: true });"
+      "</script>",
+      base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  auto* input1 =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input1")));
+  auto* input2 =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input2")));
+  ASSERT_TRUE(input1);
+  ASSERT_TRUE(input2);
+
+  input1->Focus();
+  input1->SetSelectionRange(7, 7);
+  EXPECT_EQ(input1, document->FocusedElement());
+
+  WebFrameWidgetImpl* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+  DOMNodeIdType target_id(input1->GetDomNodeId());
+
+  gfx::Range composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition(
+      "hello", empty_ime_text_spans, gfx::Range::InvalidRange(), 5, 5,
+      mojom::blink::ImeState::kNone, target_id, composition_range);
+  EXPECT_EQ(input2, document->FocusedElement());
+  EXPECT_FALSE(composition_range.IsValid());
+  EXPECT_EQ("Prefix Suffix", input1->Value().Utf8());
+  EXPECT_EQ("hello", input2->Value().Utf8());
+
+  widget->CommitText("hi there ", empty_ime_text_spans, composition_range, 0,
+                     target_id);
+  EXPECT_EQ(input2, document->FocusedElement());
+  EXPECT_EQ("Prefix hi there Suffix", input1->Value().Utf8());
+}
+
+TEST_F(WebViewTest, ExplicitlyTargetedCommitTextReplacementMovesCaret) {
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<input type='text' id='input' value='Hello world'>"
+      "<div id='editable' contenteditable>Hello world</div>"
+      "<script>"
+      "  const input = document.getElementById('input');"
+      "  input.addEventListener('input', () => {"
+      "    if (/\\p{P}/u.test(input.value)) {"
+      "      input.value = input.value.replace(/\\p{P}/gu, '');"
+      "    }"
+      "  });"
+      "  const editable = document.getElementById('editable');"
+      "  editable.addEventListener('input', () => {"
+      "    if (/\\p{P}/u.test(editable.textContent)) {"
+      "      editable.textContent ="
+      "          editable.textContent.replace(/\\p{P}/gu, '');"
+      "    }"
+      "  });"
+      "</script>",
+      base_url);
+  web_view->MainFrameViewWidget()->Resize(gfx::Size(500, 300));
+  UpdateAllLifecyclePhases();
+
+  Document* document = web_view->MainFrameImpl()->GetFrame()->GetDocument();
+  auto* input =
+      To<HTMLInputElement>(document->getElementById(AtomicString("input")));
+  Element* editable = document->getElementById(AtomicString("editable"));
+  ASSERT_TRUE(input);
+  ASSERT_TRUE(editable);
+
+  WebLocalFrameImpl* frame = web_view->MainFrameImpl();
+  WebFrameWidgetImpl* widget = frame->FrameWidgetImpl();
+  WebInputMethodController* controller = frame->GetInputMethodController();
+  ASSERT_TRUE(controller);
+  Vector<ui::ImeTextSpan> empty_ime_text_spans;
+
+  // 1. `<input>`: rewriting `input.value` during `SetComposition` moves the
+  // selection to the end of the field; `CommitText` with `replacement_range`
+  // should move the caret right after the committed text.
+  input->Focus();
+  input->SetSelectionRange(6, 6);
+  DOMNodeIdType input_id(input->GetDomNodeId());
+
+  gfx::Range input_composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition("1?", empty_ime_text_spans, gfx::Range::InvalidRange(),
+                         2, 2, mojom::blink::ImeState::kNone, input_id,
+                         input_composition_range);
+  EXPECT_EQ(gfx::Range(6, 7), input_composition_range);
+  EXPECT_EQ("Hello 1world", input->Value().Utf8());
+  EXPECT_EQ(12u, input->selectionStart());
+  EXPECT_EQ(12u, input->selectionEnd());
+
+  widget->CommitText("123 ", empty_ime_text_spans, input_composition_range, 0,
+                     input_id);
+  EXPECT_EQ("Hello 123 world", input->Value().Utf8());
+  EXPECT_EQ(10u, input->selectionStart());
+  EXPECT_EQ(10u, input->selectionEnd());
+
+  // 2. `contenteditable`: rewriting `textContent` during `SetComposition`
+  // collapses the selection to (0, 0); `CommitText` with `replacement_range`
+  // should move the caret right after the committed text.
+  editable->Focus();
+  frame->SetEditableSelectionOffsets(6, 6);
+  DOMNodeIdType editable_id(editable->GetDomNodeId());
+
+  gfx::Range editable_composition_range = gfx::Range::InvalidRange();
+  widget->SetComposition("1?", empty_ime_text_spans, gfx::Range::InvalidRange(),
+                         2, 2, mojom::blink::ImeState::kNone, editable_id,
+                         editable_composition_range);
+  EXPECT_EQ(gfx::Range(6, 7), editable_composition_range);
+  EXPECT_EQ("Hello 1world", editable->textContent().Utf8());
+  EXPECT_EQ(0, controller->GetSelectionOffsets().StartOffset());
+  EXPECT_EQ(0, controller->GetSelectionOffsets().EndOffset());
+
+  widget->CommitText("123 ", empty_ime_text_spans, editable_composition_range,
+                     0, editable_id);
+  EXPECT_EQ("Hello 123 world", editable->textContent().Utf8());
+  EXPECT_EQ(10, controller->GetSelectionOffsets().StartOffset());
+  EXPECT_EQ(10, controller->GetSelectionOffsets().EndOffset());
 }
 
 TEST_F(WebViewTest, ExplicitlyTargetedPasteIntoNode) {
@@ -2863,8 +3290,9 @@ TEST_F(WebViewTest, SetEditableSelectionOffsetsKeepsComposition) {
 
 TEST_F(WebViewTest, IsSelectionAnchorFirst) {
   // TODO(xidachen): crbug.com/1150389, Make this test work with the feature.
-  if (RuntimeEnabledFeatures::FractionalScrollOffsetsEnabled())
+  if (RuntimeEnabledFeatures::FractionalScrollOffsetsEnabled()) {
     return;
+  }
   RegisterMockedHttpURLLoad("input_field_populated.html");
   WebViewImpl* web_view = web_view_helper_.InitializeAndLoad(
       base_url_ + "input_field_populated.html");
@@ -3969,8 +4397,9 @@ bool WebViewTest::SimulateGestureAtElement(
     WebInputEvent::Type type,
     Element* element,
     WebPointerProperties::PointerType primary_pointer_type) {
-  if (!element || !element->GetLayoutObject())
+  if (!element || !element->GetLayoutObject()) {
     return false;
+  }
 
   DCHECK(web_view_helper_.GetWebView());
   element->scrollIntoViewIfNeeded();
@@ -5135,6 +5564,114 @@ TEST_F(MiddleClickWebViewTest, MiddleClickAutoscrollCursor) {
   web_view_helper_.Reset();
 }
 
+TEST_F(MiddleClickWebViewTest,
+       MiddleClickAutoscrollPreservesEditablePasteOnUnix) {
+  ScopedMiddleClickAutoscrollForTest middle_click_autoscroll(true);
+
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  web_view->MainFrameWidget()->Resize(gfx::Size(400, 400));
+
+  web_view->GetPage()->GetSettings().SetEditingBehaviorType(
+      mojom::EditingBehavior::kEditingUnixBehavior);
+  web_view->GetPage()->GetSettings().SetMiddleClickPasteAllowed(true);
+
+  LocalFrame* local_frame =
+      To<WebLocalFrameImpl>(web_view->MainFrame())->GetFrame();
+  PageTestBase::MockClipboardHostProvider mock_clip_host_provider(
+      local_frame->GetBrowserInterfaceBroker());
+
+  frame_test_helpers::LoadHTMLString(
+      web_view->MainFrameImpl(),
+      "<!DOCTYPE html>"
+      "<style>"
+      "  body { margin: 0; width: 1000px; height: 2000px; }"
+      "  input, textarea, div, a {"
+      "    box-sizing: border-box;"
+      "    margin: 0;"
+      "  }"
+      "</style>"
+      "<input id='input' value='hello' style='display:block; width:200px; "
+      "height:40px;'>"
+      "<textarea id='textarea' style='display:block; width:200px; "
+      "height:40px;'>world</textarea>"
+      "<div id='editable' contenteditable='true' style='width:200px; "
+      "height:40px;'>edit</div>"
+      "<div id='plain' style='width:200px; height:100px;'>plain</div>",
+      url_test_helpers::ToKURL("http://example.com/"));
+
+  UpdateAllLifecyclePhases();
+  RunPendingTasks();
+
+  MiddleClickAutoscrollWebFrameWidget* widget =
+      static_cast<MiddleClickAutoscrollWebFrameWidget*>(
+          web_view_helper_.GetMainFrameWidget());
+
+  auto middle_click = [&](int x, int y) {
+    WebMouseEvent mouse_down(WebInputEvent::Type::kMouseDown,
+                             WebInputEvent::kNoModifiers,
+                             WebInputEvent::GetStaticTimeStampForTests());
+    mouse_down.button = WebMouseEvent::Button::kMiddle;
+    mouse_down.SetPositionInWidget(x, y);
+    mouse_down.click_count = 1;
+    web_view->MainFrameWidget()->HandleInputEvent(
+        WebCoalescedInputEvent(mouse_down, ui::LatencyInfo()));
+
+    WebMouseEvent mouse_up(WebInputEvent::Type::kMouseUp,
+                           WebInputEvent::kNoModifiers,
+                           WebInputEvent::GetStaticTimeStampForTests());
+    mouse_up.button = WebMouseEvent::Button::kMiddle;
+    mouse_up.SetPositionInWidget(x, y);
+    mouse_up.click_count = 1;
+    web_view->MainFrameWidget()->HandleInputEvent(
+        WebCoalescedInputEvent(mouse_up, ui::LatencyInfo()));
+  };
+
+  // Clicking an <input> should not start autoscroll.
+  middle_click(20, 20);
+  EXPECT_FALSE(web_view->GetPage()
+                   ->GetAutoscrollController()
+                   .MiddleClickAutoscrollInProgress());
+
+  // Clicking a <textarea> should not start autoscroll.
+  middle_click(20, 60);
+  EXPECT_FALSE(web_view->GetPage()
+                   ->GetAutoscrollController()
+                   .MiddleClickAutoscrollInProgress());
+
+  // Clicking a contenteditable element should not start autoscroll.
+  middle_click(20, 100);
+  EXPECT_FALSE(web_view->GetPage()
+                   ->GetAutoscrollController()
+                   .MiddleClickAutoscrollInProgress());
+
+  // Clicking plain non-editable scrollable content should start autoscroll.
+  middle_click(20, 140);
+  EXPECT_TRUE(web_view->GetPage()
+                  ->GetAutoscrollController()
+                  .MiddleClickAutoscrollInProgress());
+  EXPECT_EQ(MiddlePanningCursor().type(), widget->GetLastCursorType());
+
+  // Stop autoscroll before tearing down helper.
+  web_view->GetPage()->GetAutoscrollController().StopAutoscroll();
+  web_view_helper_.Reset();
+}
+
+#if BUILDFLAG(IS_LINUX)
+TEST_F(MiddleClickWebViewTest, MiddleClickAutoscrollFeatureFlagOnLinux) {
+  RuntimeEnabledFeatures::Backup backup;
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kMiddleClickAutoscroll);
+
+  frame_test_helpers::WebViewHelper helper;
+  WebViewImpl* web_view = helper.Initialize();
+  web_pref::WebPreferences prefs;
+  WebView::ApplyWebPreferences(prefs, web_view);
+  EXPECT_TRUE(RuntimeEnabledFeatures::MiddleClickAutoscrollEnabled());
+  helper.Reset();
+  backup.Restore();
+}
+#endif  // BUILDFLAG(IS_LINUX)
+
 TEST_F(WebViewTest, ShowPressOnTransformedLink) {
   frame_test_helpers::WebViewHelper web_view_helper;
   WebViewImpl* web_view_impl = web_view_helper.Initialize();
@@ -5799,8 +6336,9 @@ class TouchEventConsumersWebFrameWidgetHost
       mojom::blink::TouchEventConsumersPtr consumers) override {
     // Only count the times the state changes.
     bool state = consumers->has_touch_event_handlers;
-    if (state != has_touch_event_handler_)
+    if (state != has_touch_event_handler_) {
       has_touch_event_handler_count_[state]++;
+    }
     has_touch_event_handler_ = state;
   }
 
@@ -6854,6 +7392,51 @@ TEST_F(WebViewTest, TouchEmulationSurvivesWebPreferencesRepush) {
   EXPECT_EQ(kUpdatedEmbedderMaxTouchPoints, settings.GetMaxTouchPoints());
 }
 
+// Command line settings (--blink-settings) are re-applied on every
+// WebPreferences update, through WebSettings::SetFromStrings(). Like
+// WebPreferences, they must go through DevToolsEmulator so that they do not
+// clobber active emulation overrides.
+TEST_F(WebViewTest, SetFromStringsRespectsTouchEmulation) {
+  WebViewImpl* web_view_impl = web_view_helper_.Initialize();
+  Settings& settings = web_view_impl->GetPage()->GetSettings();
+  DevToolsEmulator* emulator = web_view_impl->GetDevToolsEmulator();
+  WebSettings* web_settings = web_view_impl->GetSettings();
+
+  const String kFine = String::Number(
+      static_cast<int>(mojom::blink::PointerType::kPointerFineType));
+  web_settings->SetFromStrings("primaryPointerType", kFine);
+  web_settings->SetFromStrings("maxTouchPoints", "0");
+  EXPECT_EQ(mojom::blink::PointerType::kPointerFineType,
+            settings.GetPrimaryPointerType());
+  EXPECT_EQ(0, settings.GetMaxTouchPoints());
+
+  constexpr int kEmulatedMaxTouchPoints = 5;
+  emulator->SetTouchEventEmulationEnabled(true, kEmulatedMaxTouchPoints);
+  EXPECT_EQ(mojom::blink::PointerType::kPointerCoarseType,
+            settings.GetPrimaryPointerType());
+  EXPECT_EQ(kEmulatedMaxTouchPoints, settings.GetMaxTouchPoints());
+
+  // Re-applying the command line while emulation is active keeps the
+  // override visible.
+  web_settings->SetFromStrings("primaryPointerType", kFine);
+  web_settings->SetFromStrings("maxTouchPoints", "0");
+  EXPECT_EQ(mojom::blink::PointerType::kPointerCoarseType,
+            settings.GetPrimaryPointerType());
+  EXPECT_EQ(kEmulatedMaxTouchPoints, settings.GetMaxTouchPoints());
+
+  // The embedder values are restored once emulation ends.
+  emulator->SetTouchEventEmulationEnabled(false, 0);
+  EXPECT_EQ(mojom::blink::PointerType::kPointerFineType,
+            settings.GetPrimaryPointerType());
+  EXPECT_EQ(0, settings.GetMaxTouchPoints());
+
+  // A plain setting is applied as well.
+  web_settings->SetFromStrings("scrollAnimatorEnabled", "false");
+  EXPECT_FALSE(settings.GetScrollAnimatorEnabled());
+  web_settings->SetFromStrings("scrollAnimatorEnabled", "true");
+  EXPECT_TRUE(settings.GetScrollAnimatorEnabled());
+}
+
 TEST_F(WebViewTest, ApplyWebPreferencesSkipsPrewarmingEmptyFontFamilies) {
   WebViewImpl* web_view_impl = web_view_helper_.Initialize();
   GenericFontFamilySettings& font_settings =
@@ -6873,8 +7456,8 @@ TEST_F(WebViewTest, ApplyWebPreferencesSkipsPrewarmingEmptyFontFamilies) {
     test::ScopedTestFontPrewarmer prewarmer;
 #endif
     WebView::ApplyWebPreferences(empty_font_prefs, web_view_impl);
-    EXPECT_TRUE(font_settings.Serif().empty());
-    EXPECT_TRUE(font_settings.SansSerif().empty());
+    EXPECT_TRUE(font_settings.Get(GenericFontFamily::kSerif).empty());
+    EXPECT_TRUE(font_settings.Get(GenericFontFamily::kSansSerif).empty());
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
     EXPECT_TRUE(prewarmer.PrewarmedFamilyNames().empty());
 #endif
@@ -6886,8 +7469,8 @@ TEST_F(WebViewTest, ApplyWebPreferencesSkipsPrewarmingEmptyFontFamilies) {
 #endif
     web_pref::WebPreferences default_prefs;
     WebView::ApplyWebPreferences(default_prefs, web_view_impl);
-    EXPECT_EQ("Times New Roman", font_settings.Serif());
-    EXPECT_EQ("Arial", font_settings.SansSerif());
+    EXPECT_EQ("Times New Roman", font_settings.Get(GenericFontFamily::kSerif));
+    EXPECT_EQ("Arial", font_settings.Get(GenericFontFamily::kSansSerif));
 #if BUILDFLAG(IS_WIN)
     ASSERT_EQ(2u, prewarmer.PrewarmedFamilyNames().size());
     EXPECT_EQ("Times New Roman", prewarmer.PrewarmedFamilyNames()[0]);
@@ -7748,8 +8331,9 @@ TEST_F(WebViewTest, SetHistoryLengthAndOffset) {
 // PopupWidgetImpl should inherit emulation params from the parent.
 TEST_F(WebViewTest, EmulatingPopupRect) {
   // Some platforms don't support PagePopups so just return.
-  if (!RuntimeEnabledFeatures::PagePopupEnabled())
+  if (!RuntimeEnabledFeatures::PagePopupEnabled()) {
     return;
+  }
   WebViewImpl* web_view = web_view_helper_.Initialize();
   WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
   frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(),
@@ -7788,10 +8372,10 @@ TEST_F(WebViewTest, EmulatingPopupRect) {
       MakeGarbageCollected<EmptyChromeClient>(), *select);
   {
     // Make a popup widget.
-    WebPagePopup* popup = web_view->OpenPagePopup(menu);
+    WebPagePopupImpl* popup = web_view->OpenPagePopup(menu);
 
     // Fake that the browser showed it.
-    static_cast<WebPagePopupImpl*>(popup)->DidShowPopup();
+    popup->DidShowPopup();
 
     // Set its size.
     popup->SetScreenRects(widget_screen_rect, window_screen_rect);
@@ -7802,7 +8386,7 @@ TEST_F(WebViewTest, EmulatingPopupRect) {
     EXPECT_EQ(widget_screen_rect, gfx::Rect(popup->ViewRect()));
     EXPECT_EQ(screen_rect, gfx::Rect(popup->GetScreenInfo().rect));
 
-    static_cast<WebPagePopupImpl*>(popup)->ClosePopup();
+    popup->ClosePopup();
   }
 
   // Enable device emulation on the parent widget.
@@ -7817,10 +8401,10 @@ TEST_F(WebViewTest, EmulatingPopupRect) {
 
   {
     // Make a popup again. It should inherit device emulation params.
-    WebPagePopup* popup = web_view->OpenPagePopup(menu);
+    WebPagePopupImpl* popup = web_view->OpenPagePopup(menu);
 
     // Fake that the browser showed it.
-    static_cast<WebPagePopupImpl*>(popup)->DidShowPopup();
+    popup->DidShowPopup();
 
     // Set its size again.
     popup->SetScreenRects(widget_screen_rect, window_screen_rect);
@@ -7859,8 +8443,135 @@ TEST_F(WebViewTest, EmulatingPopupRect) {
     EXPECT_EQ(emulated_widget_rect,
               gfx::Rect(web_view->MainFrameWidget()->GetScreenInfo().rect));
 
-    static_cast<WebPagePopupImpl*>(popup)->ClosePopup();
+    popup->ClosePopup();
   }
+}
+
+TEST_F(WebViewTest, PopupConstrainedByLineOfDeathAndWorkArea) {
+  if (!RuntimeEnabledFeatures::PagePopupEnabled()) {
+    return;
+  }
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  StringBuilder html;
+  html.Append("<!DOCTYPE html><select id='select'>");
+  for (int i = 0; i < 30; ++i) {
+    html.Append("<option>Option</option>");
+  }
+  html.Append("</select>");
+  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(),
+                                     html.ToString().Utf8(), base_url);
+
+  // Set up an 800x600 screen with a 40px taskbar at the bottom (work area
+  // height 560) and position the main frame widget near the bottom of the
+  // screen at y = 400 (line of death = 400).
+  const int kLineOfDeath = 400;
+  const int kWorkAreaBottom = 560;
+  blink::VisualProperties visual_properties;
+  visual_properties.screen_infos = display::ScreenInfos(display::ScreenInfo());
+  visual_properties.new_size_device_px = gfx::Size(400, 160);
+  visual_properties.visible_viewport_size_device_px = gfx::Size(400, 160);
+  visual_properties.screen_infos.mutable_current().rect = gfx::Rect(800, 600);
+  visual_properties.screen_infos.mutable_current().available_rect =
+      gfx::Rect(0, 0, 800, kWorkAreaBottom);
+  web_view->MainFrameWidget()->ApplyVisualProperties(visual_properties);
+  static_cast<WebFrameWidgetImpl*>(web_view->MainFrameViewWidget())
+      ->SetScreenRects(gfx::Rect(0, kLineOfDeath, 400, 160),
+                       gfx::Rect(0, kLineOfDeath - 50, 400, 210));
+  UpdateAllLifecyclePhases();
+
+  LocalFrame* frame = web_view->MainFrameImpl()->GetFrame();
+  auto* select = To<HTMLSelectElement>(
+      frame->GetDocument()->getElementById(AtomicString("select")));
+  ASSERT_TRUE(select);
+
+  auto* menu = MakeGarbageCollected<InternalPopupMenu>(
+      &frame->GetPage()->GetChromeClient(), *select);
+  scoped_refptr<WebPagePopupImpl> popup = web_view->OpenPagePopup(menu);
+  ASSERT_TRUE(popup);
+  popup->DidShowPopup();
+
+  // Because available space above the <select> is constrained by the line of
+  // death (400), there is more space below the <select> than above it. The
+  // popup should open below the <select> and fit above the taskbar (560).
+  gfx::Rect popup_rect = popup->WindowRect();
+  EXPECT_GE(popup_rect.y(), kLineOfDeath);
+  EXPECT_LE(popup_rect.bottom(), kWorkAreaBottom);
+
+  // Verify that GetScreenInfos does not crash if opener_web_view_ is cleared.
+  web_view->CleanupPagePopup();
+  Document* popup_doc = popup->GetDocument().Unwrap<Document>();
+  EXPECT_FALSE(popup_doc->GetPage()
+                   ->GetChromeClient()
+                   .GetScreenInfos(*popup_doc->GetFrame())
+                   .current()
+                   .available_rect.IsEmpty());
+
+  popup->ClosePopup();
+}
+
+TEST_F(WebViewTest, PopupBrowserConstrainedResize) {
+  if (!RuntimeEnabledFeatures::PagePopupEnabled()) {
+    return;
+  }
+  WebViewImpl* web_view = web_view_helper_.Initialize();
+  WebURL base_url = url_test_helpers::ToKURL("http://example.com/");
+  StringBuilder html;
+  html.Append("<!DOCTYPE html><select id='select'>");
+  for (int i = 0; i < 10; ++i) {
+    html.Append(i == 9 ? "<option selected>Long option text</option>"
+                       : "<option>Long option text</option>");
+  }
+  html.Append("</select>");
+  frame_test_helpers::LoadHTMLString(web_view->MainFrameImpl(),
+                                     html.ToString().Utf8(), base_url);
+
+  blink::VisualProperties visual_properties;
+  visual_properties.screen_infos = display::ScreenInfos(display::ScreenInfo());
+  visual_properties.new_size_device_px = gfx::Size(400, 400);
+  visual_properties.visible_viewport_size_device_px = gfx::Size(400, 400);
+  visual_properties.screen_infos.mutable_current().rect = gfx::Rect(800, 600);
+  visual_properties.screen_infos.mutable_current().available_rect =
+      gfx::Rect(0, 0, 800, 600);
+  web_view->MainFrameWidget()->ApplyVisualProperties(visual_properties);
+  UpdateAllLifecyclePhases();
+
+  LocalFrame* frame = web_view->MainFrameImpl()->GetFrame();
+  auto* select = To<HTMLSelectElement>(
+      frame->GetDocument()->getElementById(AtomicString("select")));
+  ASSERT_TRUE(select);
+
+  auto* menu = MakeGarbageCollected<InternalPopupMenu>(
+      &frame->GetPage()->GetChromeClient(), *select);
+  WebPagePopupImpl* popup = web_view->OpenPagePopup(menu);
+  ASSERT_TRUE(popup);
+  popup->DidShowPopup();
+
+  gfx::Rect initial_rect = popup->WindowRect();
+  ASSERT_GT(initial_rect.height(), 60);
+
+  // Simulate the browser constraining the popup's y position and height (e.g.
+  // for an OOPIF popup).
+  const int kConstrainedY = initial_rect.y() + 50;
+  const int kConstrainedHeight = 60;
+  gfx::Rect constrained_rect(initial_rect.x(), kConstrainedY,
+                             initial_rect.width(), kConstrainedHeight);
+  popup->SetScreenRects(constrained_rect, constrained_rect);
+  popup->Resize(constrained_rect.size());
+  Document* popup_doc = popup->GetDocument().Unwrap<Document>();
+  popup_doc->GetPage()->Animate(base::TimeTicks::Now());
+  popup->UpdateLifecycle(WebLifecycleUpdate::kAll, DocumentUpdateReason::kTest);
+
+  // The internal listbox should shrink and scroll the selected option into
+  // view.
+  EXPECT_EQ(popup->WindowRect().y(), kConstrainedY);
+  EXPECT_EQ(popup->WindowRect().height(), kConstrainedHeight);
+  auto* internal_select = popup_doc->QuerySelector(AtomicString("select"));
+  ASSERT_TRUE(internal_select);
+  EXPECT_EQ(internal_select->OffsetHeight(), kConstrainedHeight);
+  EXPECT_GT(internal_select->scrollTop(), 0);
+
+  popup->ClosePopup();
 }
 
 TEST_F(WebViewTest, HiddenButPaintingIsSentToObservers) {

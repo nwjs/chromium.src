@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <string>
 
 #include "base/check.h"
 #include "base/check_deref.h"
@@ -84,6 +85,7 @@ GlicTabRestoreData* GetTabRestoreData(const TabCreationEvent& creation_event) {
 
 bool IsEligibleForHibernation(const GlicInstanceImpl* instance) {
   return !instance->IsHibernated() && !instance->IsActuating() &&
+         !instance->HasActiveExperimentalTriggeringSession() &&
          !instance->IsShowing();
 }
 
@@ -103,6 +105,54 @@ bool CanLiveModeBehaviorTakeEffect(const Target& target) {
     case LiveModeBehavior::kForceFloatingTextMode:
       return !std::holds_alternative<LastActiveOrNew>(target.surface);
   }
+}
+
+// TODO(b/571546684): Move all special-case FRE selection into Chrome as
+// explicit FreOverrides and remove this exclusion list. Until then, skip
+// native FRE for experiments and invocation sources where the web client
+// overrides the default FRE while Chrome leaves `fre_override` as
+// `kUnspecified`.
+bool HasSpecialCaseWebFre(const GlicInvokeOptions& options) {
+  if (options.feature_mode.value_or(mojom::FeatureMode::kUnspecified) !=
+      mojom::FeatureMode::kUnspecified) {
+    return true;
+  }
+  if (base::FeatureList::IsEnabled(features::kGlicMessageFirstFre) ||
+      base::FeatureList::IsEnabled(features::kGlicActionFirstFRE)) {
+    return true;
+  }
+  switch (options.GetInvocationSource()) {
+    case mojom::InvocationSource::kNavigationCapture:
+    case mojom::InvocationSource::kUniversalCart:
+    case mojom::InvocationSource::kPasswordChange:
+    case mojom::InvocationSource::kIndigoPageAction:
+    case mojom::InvocationSource::kPromotionPage:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Returns the Android native FRE routing outcome for an invocation.
+NativeFreSelectionOutcome GetNativeFreSelectionOutcome(
+    const GlicInvokeOptions& options,
+    Profile* profile) {
+  if (GlicEnabling::HasConsentedForProfile(profile)) {
+    return NativeFreSelectionOutcome::kAlreadyConsented;
+  }
+  if (options.fre_override == mojom::FreOverride::kNativeFre) {
+    return NativeFreSelectionOutcome::kNative;
+  }
+  if (options.fre_override != mojom::FreOverride::kUnspecified) {
+    return NativeFreSelectionOutcome::kWebFreOverride;
+  }
+  if (HasSpecialCaseWebFre(options)) {
+    return NativeFreSelectionOutcome::kWebSpecialCase;
+  }
+  if (!GlicEnabling::IsProfileEligibleForNativeFre(profile)) {
+    return NativeFreSelectionOutcome::kWebIneligibleOrDisabled;
+  }
+  return NativeFreSelectionOutcome::kNative;
 }
 
 constexpr base::MemoryConsumerTraits kGlicInstanceCoordinatorTraits(
@@ -157,23 +207,19 @@ GlicInstanceCoordinatorImpl::GlicInstanceCoordinatorImpl(
       this, profile_, enabling);
   onboarding_tracker_ =
       std::make_unique<GlicOnboardingTracker>(profile_, enabling);
-  metrics_.StartPeriodicMemoryMetricsRecording();
+  metrics_.StartPeriodicMetricsRecording();
 }
 
 GlicInstanceCoordinatorImpl::~GlicInstanceCoordinatorImpl() {
+  metrics_.OnShutdown();
   CHECK(active_instance_sharing_manager_);
   active_instance_sharing_manager_->SetActiveSharingManager(nullptr);
 
   for (auto& [id, instance] : instances_) {
     for (auto& handler : TakeInvokeHandlers(instance.get())) {
       if (handler) {
-        if (base::FeatureList::IsEnabled(
-                features::kGlicInvokeErrorRecoveryFixes)) {
-          std::exchange(handler, nullptr)
-              ->CancelForInstanceRemoval(InstanceRemovalReason::kShutdown);
-        } else {
-          handler->CancelForInstanceRemoval(InstanceRemovalReason::kShutdown);
-        }
+        std::exchange(handler, nullptr)
+            ->CancelForInstanceRemoval(InstanceRemovalReason::kShutdown);
       }
     }
     instance->CloseInstanceAndShutdown();
@@ -214,13 +260,6 @@ void GlicInstanceCoordinatorImpl::OnInstanceActivationChanged(
   ComputeContentAccessIndicator();
 }
 
-void GlicInstanceCoordinatorImpl::OnInstanceWillAwaken() {
-  // Before an existing instance creates its WebUI container and awakens,
-  // enforce the max awake limit so that older background instances are pruned
-  // to make room for this one if we are already at capacity.
-  ApplyMaxAwakeInstancesLimit();
-}
-
 void GlicInstanceCoordinatorImpl::OnInstanceVisibilityChanged(
     GlicInstanceImpl* instance,
     bool is_showing) {
@@ -240,12 +279,7 @@ bool GlicInstanceCoordinatorImpl::IsInvoking(
 void GlicInstanceCoordinatorImpl::CancelInvoke(GlicInstanceImpl* instance) {
   for (auto& handler : TakeInvokeHandlers(instance)) {
     if (handler) {
-      if (base::FeatureList::IsEnabled(
-              features::kGlicInvokeErrorRecoveryFixes)) {
-        std::exchange(handler, nullptr)->Cancel(GlicInvokeError::kCancelled);
-      } else {
-        handler->Cancel(GlicInvokeError::kCancelled);
-      }
+      std::exchange(handler, nullptr)->Cancel(GlicInvokeError::kCancelled);
     }
   }
 }
@@ -255,8 +289,6 @@ void GlicInstanceCoordinatorImpl::CancelInvokesOnPanelClose(
     GlicInvokeError error) {
   // Take the handlers out first: cancelling one re-enters
   // OnInvokeHandlerComplete(), which would otherwise mutate the map under us.
-  const bool fix_enabled =
-      base::FeatureList::IsEnabled(features::kGlicInvokeErrorRecoveryFixes);
   const bool client_ready =
       instance->host().client_load_state() == ClientLoadState::kReady;
   std::vector<std::unique_ptr<GlicInvokeHandler>> to_cancel;
@@ -264,18 +296,14 @@ void GlicInstanceCoordinatorImpl::CancelInvokesOnPanelClose(
   for (auto it = begin; it != end;) {
     GlicInvokeHandler* handler = it->second.get();
     if (handler && ((!handler->requires_client_invoke() && !client_ready) ||
-                    (fix_enabled && handler->NeedsFreCompletion()))) {
+                    handler->NeedsFreCompletion())) {
       to_cancel.push_back(std::move(invoke_handlers_.extract(it++).mapped()));
     } else {
       ++it;
     }
   }
   for (auto& handler : to_cancel) {
-    if (fix_enabled) {
-      std::exchange(handler, nullptr)->Cancel(error);
-    } else {
-      handler->Cancel(error);
-    }
+    std::exchange(handler, nullptr)->Cancel(error);
   }
 }
 
@@ -671,6 +699,8 @@ bool GlicInstanceCoordinatorImpl::MaybeStartWarming(
 }
 
 void GlicInstanceCoordinatorImpl::Shutdown() {
+  metrics_.OnShutdown();
+
   // Take ownership of the handlers to avoid iterator invalidation when
   // Cancel() removes them from invoke_handlers_.
   std::multimap<GlicInstance*, std::unique_ptr<GlicInvokeHandler>> handlers(
@@ -679,18 +709,11 @@ void GlicInstanceCoordinatorImpl::Shutdown() {
 
   for (auto& [instance, handler] : handlers) {
     if (handler) {
-      if (base::FeatureList::IsEnabled(
-              features::kGlicInvokeErrorRecoveryFixes)) {
-        std::exchange(handler, nullptr)
-            ->CancelForInstanceRemoval(InstanceRemovalReason::kShutdown);
-      } else {
-        handler->CancelForInstanceRemoval(InstanceRemovalReason::kShutdown);
-      }
+      std::exchange(handler, nullptr)
+          ->CancelForInstanceRemoval(InstanceRemovalReason::kShutdown);
     }
   }
-  if (base::FeatureList::IsEnabled(features::kGlicInvokeErrorRecoveryFixes)) {
-    handlers.clear();
-  }
+  handlers.clear();
 
   for (auto& [instance_id, instance] : instances_) {
     instance->Shutdown();
@@ -754,6 +777,12 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE, base::BindOnce(std::move(options.on_error), error));
     }
+    if (options.on_error_with_diagnostics_) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(std::move(options.on_error_with_diagnostics_), error,
+                         std::string()));
+    }
   };
 
   if (!GlicEnabling::IsEnabledForProfile(profile_)) {
@@ -796,9 +825,7 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
   if (options.RequiresContextClipboardPolicyCheck() &&
       options.RequiresPromptClipboardPolicyCheck()) {
     metrics->RecordError(GlicInvokeError::kInvalidConfiguration);
-    if (options.on_error) {
-      std::move(options.on_error).Run(GlicInvokeError::kInvalidConfiguration);
-    }
+    notify_error(GlicInvokeError::kInvalidConfiguration);
     return nullptr;
   }
 
@@ -982,6 +1009,15 @@ base::WeakPtr<GlicInstanceImpl> GlicInstanceCoordinatorImpl::InvokeInternal(
         return nullptr;
       }
     }
+  }
+
+  // Route eligible profiles to Android native FRE. Keep after the rejections
+  // above: this logs, and can activate the Finch study.
+  const NativeFreSelectionOutcome fre_selection =
+      GetNativeFreSelectionOutcome(options, profile_);
+  metrics_.RecordNativeFreSelectionOutcome(fre_selection);
+  if (fre_selection == NativeFreSelectionOutcome::kNative) {
+    options.fre_override = mojom::FreOverride::kNativeFre;
   }
 
   auto handler = std::make_unique<GlicInvokeHandler>(
@@ -1361,12 +1397,7 @@ void GlicInstanceCoordinatorImpl::RemoveInstance(InstanceId id,
   // Invocations hold a reference to `instance`, so end them first.
   for (auto& handler : TakeInvokeHandlers(instance)) {
     if (handler) {
-      if (base::FeatureList::IsEnabled(
-              features::kGlicInvokeErrorRecoveryFixes)) {
-        std::exchange(handler, nullptr)->CancelForInstanceRemoval(reason);
-      } else {
-        handler->CancelForInstanceRemoval(reason);
-      }
+      std::exchange(handler, nullptr)->CancelForInstanceRemoval(reason);
     }
   }
 
@@ -1554,6 +1585,10 @@ void GlicInstanceCoordinatorImpl::ContextAccessIndicatorChanged(
 
 std::unique_ptr<GlicWebContentsManager>
 GlicInstanceCoordinatorImpl::CreateWebContentsManager() {
+  // Before an existing instance creates its WebUI container and awakens,
+  // enforce the max awake limit so that older background instances are pruned
+  // to make room for this one if we are already at capacity.
+  ApplyMaxAwakeInstancesLimit();
   metrics_.RecordCountAwakeOnContentsCreated();
   return web_contents_warming_pool_->TakeContainer();
 }
@@ -1816,6 +1851,14 @@ void GlicInstanceCoordinatorImpl::MaybeStopListeningFloaty(
       mojom::MicrophoneStatus::kListening) {
     floaty_instance->host().StopMicrophone(base::DoNothing());
   }
+}
+
+// static
+NativeFreSelectionOutcome
+GlicInstanceCoordinatorImpl::GetNativeFreSelectionOutcomeForTesting(
+    const GlicInvokeOptions& options,
+    Profile* profile) {
+  return GetNativeFreSelectionOutcome(options, profile);
 }
 
 std::string GlicInstanceCoordinatorImpl::DescribeForTesting() {

@@ -6,11 +6,13 @@
 #define CHROME_BROWSER_CONTEXTUAL_TASKS_CONTEXTUAL_TASKS_WEB_VIEW_H_
 
 #include <optional>
+#include <string>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "components/infobars/core/infobar_container.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "content/public/browser/media_stream_request.h"
 #include "content/public/browser/web_contents_delegate.h"
@@ -33,6 +35,7 @@ struct OpenURLParams;
 }  // namespace content
 
 class BrowserWindowInterface;
+class InfoBarContainerView;
 class Profile;
 
 namespace views {
@@ -45,11 +48,12 @@ class WebContentsModalDialogHost;
 
 namespace contextual_tasks {
 
-class ContextualTasksGhostLoaderView;
+class ContextualTasksScrimView;
 class ContextualTasksUIBase;
 
 class ContextualTasksWebView
     : public views::View,
+      public infobars::InfoBarContainer::Delegate,
       public web_modal::WebContentsModalDialogManagerDelegate,
       public views::WebContentsDelegateViews<ContextualTasksWebView>,
       public content::WebContentsObserver {
@@ -67,7 +71,7 @@ class ContextualTasksWebView
   explicit ContextualTasksWebView(
       BrowserWindowInterface* browser_window,
       content::WebContents* toolbar_web_contents = nullptr,
-      content::WebContents* ghost_loader_web_contents = nullptr);
+      content::WebContents* scrim_web_contents = nullptr);
   ~ContextualTasksWebView() override;
 
   base::WeakPtr<ContextualTasksWebView> GetWeakPtr();
@@ -93,6 +97,15 @@ class ContextualTasksWebView
   // Returns whether the protected page error scrim overlay is currently
   // visible.
   bool IsErrorPageVisible() const;
+
+  // Announces `text` as an accessibility alert on `toolbar_web_view_`, queuing
+  // it until `AddedToWidget()` only if the view has not been attached to a
+  // widget for the first time yet.
+  void AnnounceAlert(const std::u16string& text);
+
+  const std::optional<std::u16string>& pending_alert_for_testing() const {
+    return pending_alert_;
+  }
 
   // views::View:
   void AddedToWidget() override;
@@ -127,17 +140,21 @@ class ContextualTasksWebView
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost(
       content::WebContents* web_contents) override;
 
+  // infobars::InfoBarContainer::Delegate:
+  void InfoBarContainerStateChanged(bool is_animating) override;
+
   // Returns the toolbar WebView, which is used for the header UI in the
   // rearchitected side panel.
   views::WebView* toolbar_web_view() { return toolbar_web_view_; }
 
+  // Returns the infobar container view hosted below the toolbar.
+  InfoBarContainerView* infobar_container() { return infobar_container_; }
+
   // Returns the main content WebView.
   views::WebView* content_web_view() { return content_web_view_; }
 
-  // Returns the ghost loader view overlaying the main content.
-  ContextualTasksGhostLoaderView* ghost_loader_view() {
-    return ghost_loader_view_;
-  }
+  // Returns the scrim view overlaying the main content.
+  ContextualTasksScrimView* scrim_view() { return scrim_view_; }
 
  private:
   // Attach a modal dialog manager to a WebContents so that dialogs can be
@@ -160,7 +177,7 @@ class ContextualTasksWebView
   void UpdateToolbarStateFromWebContents(content::WebContents* wc,
                                          bool use_last_committed_url = false);
 
-  // Synchronizes `ghost_loader_view_` mode and visibility with
+  // Synchronizes `scrim_view_` mode and visibility with
   // `is_ghost_loader_visible_` and `is_error_page_visible_`.
   void UpdateScrimVisibility();
 
@@ -177,28 +194,42 @@ class ContextualTasksWebView
   // rearchitecture feature is enabled).
   raw_ptr<views::WebView> toolbar_web_view_ = nullptr;
 
-  // Container view hosting `content_web_view_` and `ghost_loader_view_` under
+  // Container view for displaying infobars (such as the reload prompt after
+  // modifying site data or permissions) below the toolbar.
+  raw_ptr<InfoBarContainerView> infobar_container_ = nullptr;
+
+  // Container view hosting `content_web_view_` and `scrim_view_` under
   // the side panel rearchitecture.
   raw_ptr<views::View> content_container_ = nullptr;
 
   // The WebView used for the main content.
   raw_ptr<views::WebView> content_web_view_ = nullptr;
 
-  // The placeholder ghost loader view overlaying the content WebView.
-  raw_ptr<ContextualTasksGhostLoaderView> ghost_loader_view_ = nullptr;
+  // The placeholder scrim view overlaying the content WebView.
+  raw_ptr<ContextualTasksScrimView> scrim_view_ = nullptr;
 
-  // Whether this view created and owns the toolbar / ghost loader WebContents.
+  // Whether this view created and owns the toolbar / scrim `WebContents`.
   bool owns_toolbar_web_contents_ = false;
-  bool owns_ghost_loader_web_contents_ = false;
+  bool owns_scrim_web_contents_ = false;
 
   // Whether the next DidStopLoading() corresponds to an initial or aborted
   // about:blank navigation that should not dismiss the ghost loader.
   bool ignore_next_stop_loading_for_about_blank_ = false;
 
   // Desired visibility states for the ghost loader and protected page error
-  // scrims hosted in `ghost_loader_view_`.
+  // scrims hosted in `scrim_view_`.
   bool is_ghost_loader_visible_ = false;
   bool is_error_page_visible_ = false;
+
+  // Whether this view has been attached to a `views::Widget` at least once.
+  // Once attached, subsequent off-widget caching (e.g. in `SidePanelEntry`
+  // while another side panel is open) drops alerts instead of queuing stale
+  // `pending_alert_` announcements for reopen.
+  bool has_attached_to_widget_ = false;
+
+  // Accessibility alert text queued before initial `views::Widget` attachment,
+  // flushed in `AddedToWidget()`.
+  std::optional<std::u16string> pending_alert_;
 
   // Timestamp of the last browser-verified user interaction consumed by
   // `ConsumeUserActivation()` to prevent replay.

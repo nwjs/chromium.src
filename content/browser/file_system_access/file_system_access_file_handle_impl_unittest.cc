@@ -24,7 +24,6 @@
 #include "base/strings/stringprintf.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/execution_fence.h"
-#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/gmock_callback_support.h"
@@ -168,7 +167,7 @@ class FileSystemAccessFileHandleImplTestBase : public testing::Test {
     while (true) {
       auto buf = base::MakeRefCounted<net::IOBufferWithSize>(4096);
       net::TestCompletionCallback callback;
-      int rv = reader->Read(buf.get(), buf->size(), callback.callback());
+      int rv = reader->Read(buf, buf->size(), callback.callback());
       if (rv == net::ERR_IO_PENDING) {
         rv = callback.WaitForResult();
       }
@@ -221,7 +220,6 @@ class FileSystemAccessFileHandleImplTestBase : public testing::Test {
         bucket_future;
     quota_manager_proxy_->CreateBucketForTesting(
         test_src_storage_key_, "custom_bucket",
-        base::SequencedTaskRunner::GetCurrentDefault(),
         bucket_future.GetCallback());
     return bucket_future.Take().transform(
         &storage::BucketInfo::ToBucketLocator);
@@ -1263,6 +1261,29 @@ TEST_F(FileSystemAccessFileHandleImplRenameTest, HasWriteAccess) {
   EXPECT_TRUE(base::PathExists(renamed_file));
 }
 
+TEST_F(FileSystemAccessFileHandleImplRenameTest,
+       SourceReplacedByDirectoryFails) {
+  base::FilePath source_path = dir_.GetPath().AppendASCII("source.ext");
+  ASSERT_TRUE(base::WriteFile(source_path, "sample_data"));
+  base::FilePath renamed_path = dir_.GetPath().AppendASCII("renamed.ext");
+
+  auto handle = GetHandleWithPermissions(
+      source_path, /*read_grant=*/allow_grant_, /*write_grant=*/allow_grant_);
+
+  // Replace the source file with a directory at the same path.
+  ASSERT_TRUE(base::DeleteFile(source_path));
+  ASSERT_TRUE(base::CreateDirectory(source_path));
+  ASSERT_TRUE(
+      base::WriteFile(source_path.AppendASCII("nested.txt"), "sample_data"));
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr> future;
+  handle->Rename(renamed_path.BaseName().AsUTF8Unsafe(), future.GetCallback());
+  EXPECT_EQ(future.Get()->status, FileSystemAccessStatus::kFileError);
+  EXPECT_EQ(future.Get()->file_error, base::File::FILE_ERROR_NOT_A_FILE);
+  EXPECT_TRUE(base::DirectoryExists(source_path));
+  EXPECT_FALSE(base::PathExists(renamed_path));
+}
+
 class FileSystemAccessFileHandleImplMoveTest
     : public FileSystemAccessFileHandleImplTestBase {};
 
@@ -1342,6 +1363,39 @@ TEST_F(FileSystemAccessFileHandleImplMoveTest, HasDestWriteAccess) {
   EXPECT_EQ(future.Get()->status, FileSystemAccessStatus::kOk);
   EXPECT_FALSE(base::PathExists(file));
   EXPECT_TRUE(base::PathExists(renamed_file));
+}
+
+TEST_F(FileSystemAccessFileHandleImplMoveTest, SourceReplacedByDirectoryFails) {
+  base::FilePath dest_dir;
+  ASSERT_TRUE(base::CreateTemporaryDirInDir(
+      dir_.GetPath(), FILE_PATH_LITERAL("dest"), &dest_dir));
+  base::FilePath source_path = dir_.GetPath().AppendASCII("source.ext");
+  ASSERT_TRUE(base::WriteFile(source_path, "sample_data"));
+  base::FilePath moved_path = dest_dir.AppendASCII("moved.ext");
+
+  auto dest_dir_handle =
+      GetDirectoryHandleWithPermissions(dest_dir, /*read_grant=*/allow_grant_,
+                                        /*write_grant=*/allow_grant_);
+  auto handle = GetHandleWithPermissions(
+      source_path, /*read_grant=*/allow_grant_, /*write_grant=*/allow_grant_);
+
+  // Replace the source file with a directory at the same path.
+  ASSERT_TRUE(base::DeleteFile(source_path));
+  ASSERT_TRUE(base::CreateDirectory(source_path));
+  ASSERT_TRUE(
+      base::WriteFile(source_path.AppendASCII("nested.txt"), "sample_data"));
+
+  mojo::PendingRemote<blink::mojom::FileSystemAccessTransferToken> dir_remote;
+  manager_->CreateTransferToken(*dest_dir_handle,
+                                dir_remote.InitWithNewPipeAndPassReceiver());
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr> future;
+  handle->Move(std::move(dir_remote), moved_path.BaseName().AsUTF8Unsafe(),
+               future.GetCallback());
+  EXPECT_EQ(future.Get()->status, FileSystemAccessStatus::kFileError);
+  EXPECT_EQ(future.Get()->file_error, base::File::FILE_ERROR_NOT_A_FILE);
+  EXPECT_TRUE(base::DirectoryExists(source_path));
+  EXPECT_FALSE(base::PathExists(moved_path));
 }
 
 // A write-only source handle (e.g. one whose read grant was revoked by
@@ -2751,15 +2805,24 @@ class FileSystemAccessFileHandleImplAsBlobTest
   }
 
  protected:
-  void SetDisplayName(const std::string& display_name) {
+  // Re-creates `handle_` with `display_name` and optional
+  // `read_blocklist_exempt_path` on its `SharedHandleState`.
+  void SetHandleWithExemptPath(
+      const std::string& display_name,
+      std::optional<base::FilePath> read_blocklist_exempt_path) {
     handle_ = std::make_unique<FileSystemAccessFileHandleImpl>(
         manager_.get(),
         FileSystemAccessManagerImpl::BindingContext(
             test_src_storage_key_, test_src_url_,
             web_contents_->GetPrimaryMainFrame()->GetGlobalId()),
         test_file_url_, display_name,
-        FileSystemAccessManagerImpl::SharedHandleState(allow_grant_,
-                                                       allow_grant_));
+        FileSystemAccessManagerImpl::SharedHandleState(
+            allow_grant_, allow_grant_, std::move(read_blocklist_exempt_path)));
+  }
+
+  void SetDisplayName(const std::string& display_name) {
+    SetHandleWithExemptPath(display_name,
+                            /*read_blocklist_exempt_path=*/std::nullopt);
   }
 
   std::pair<FileSystemAccessStatus, blink::mojom::SerializedBlobPtr> GetBlob() {
@@ -2985,7 +3048,7 @@ TEST_F(FileSystemAccessFileHandleImplAsBlobTest,
        SensitiveEntryAccessFeatureDisabled) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndDisableFeature(
-      features::kFileSystemAccessDirectoryIterationBlocklistCheck);
+      features::kFileSystemAccessAsBlobBlocklistCheck);
 
   manager_->SetPermissionContextForTesting(&permission_context_);
   EXPECT_CALL(permission_context_, ConfirmSensitiveEntryAccess_).Times(0);
@@ -3039,6 +3102,62 @@ TEST_F(FileSystemAccessFileHandleImplAsBlobTest,
       test_src_storage_key_, storage::kFileSystemTypeLocal,
       base::FilePath::FromUTF8Unsafe("relative_test_path"));
   SetDisplayName("relative_test_path");
+
+  manager_->SetPermissionContextForTesting(&permission_context_);
+  EXPECT_CALL(permission_context_, ConfirmSensitiveEntryAccess_).Times(0);
+
+  auto [status, blob] = GetBlob();
+  EXPECT_EQ(status, FileSystemAccessStatus::kSecurityError);
+  EXPECT_TRUE(blob.is_null());
+}
+
+// Verifies that `AsBlob()` skips the sensitive entry access check when
+// `read_blocklist_exempt_path` matches the handle's exact local path.
+TEST_F(FileSystemAccessFileHandleImplAsBlobTest,
+       SensitiveEntryAccessExemptPathSkipped) {
+  SetHandleWithExemptPath("test", test_file_url_.path());
+
+  manager_->SetPermissionContextForTesting(&permission_context_);
+  EXPECT_CALL(permission_context_, ConfirmSensitiveEntryAccess_).Times(0);
+
+  auto [status, blob] = GetBlob();
+  EXPECT_EQ(status, FileSystemAccessStatus::kOk);
+  EXPECT_FALSE(blob.is_null());
+}
+
+// Verifies that `AsBlob()` still enforces the sensitive entry access check if
+// `read_blocklist_exempt_path` does not match the handle's current path (e.g.
+// after the handle has been moved).
+TEST_F(FileSystemAccessFileHandleImplAsBlobTest,
+       SensitiveEntryAccessExemptPathMismatchEnforced) {
+  SetHandleWithExemptPath("test",
+                          test_file_url_.path().DirName().AppendASCII("other"));
+
+  manager_->SetPermissionContextForTesting(&permission_context_);
+  EXPECT_CALL(
+      permission_context_,
+      ConfirmSensitiveEntryAccess_(
+          test_src_storage_key_.origin(),
+          PathInfo(PathType::kLocal, test_file_url_.path(), "test"),
+          FileSystemAccessPermissionContext::HandleType::kFile,
+          FileSystemAccessPermissionContext::AccessTrigger::kProgrammaticRead,
+          web_contents_->GetPrimaryMainFrame()->GetGlobalId(), testing::_))
+      .WillOnce(base::test::RunOnceCallback<5>(
+          FileSystemAccessPermissionContext::SensitiveEntryResult::kAbort));
+
+  auto [status, blob] = GetBlob();
+  EXPECT_EQ(status, FileSystemAccessStatus::kSecurityError);
+  EXPECT_TRUE(blob.is_null());
+}
+
+// Verifies that `AsBlob()` still blocks a non-absolute local path even when
+// `read_blocklist_exempt_path` matches it.
+TEST_F(FileSystemAccessFileHandleImplAsBlobTest,
+       SensitiveEntryAccessExemptRelativeLocalPathBlocked) {
+  test_file_url_ = file_system_context_->CreateCrackedFileSystemURL(
+      test_src_storage_key_, storage::kFileSystemTypeLocal,
+      base::FilePath::FromUTF8Unsafe("relative_test_path"));
+  SetHandleWithExemptPath("relative_test_path", test_file_url_.path());
 
   manager_->SetPermissionContextForTesting(&permission_context_);
   EXPECT_CALL(permission_context_, ConfirmSensitiveEntryAccess_).Times(0);

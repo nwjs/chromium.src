@@ -4,8 +4,6 @@
 
 #include "chrome/browser/ui/webui/print_preview/print_preview_handler.h"
 
-#include "base/no_destructor.h"
-#include "base/json/json_writer.h"
 #include <stddef.h>
 
 #include <memory>
@@ -22,7 +20,9 @@
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/number_formatting.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/lazy_instance.h"
+#include "base/no_destructor.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -400,9 +400,11 @@ bool NWPrintGetCustomPrinting() {
 
 void NWPrintSetOptions(const base::DictValue* dict, WebContents* web_contents) {
   *g_nw_print_options = dict->Clone();
-  std::optional<bool> silent_printing = (*g_nw_print_options).FindBool("silent");
-  if (silent_printing && web_contents)
+  std::optional<bool> silent_printing =
+      g_nw_print_options->FindBool("silent");
+  if (silent_printing && web_contents) {
     web_contents->set_silent_printing(*silent_printing);
+  }
 }
 
 void NWPrintSetPDFPath(const base::FilePath& path) {
@@ -660,39 +662,57 @@ void PrintPreviewHandler::HandleGetPreview(const base::ListValue& args) {
   // headers and footers are to be displayed.
   std::optional<bool> display_header_footer_opt =
       settings.FindBool(kSettingHeaderFooterEnabled);
-  CHECK(display_header_footer_opt, base::NotFatalUntil::M162);
+  // TODO(crbug.com/580229748): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(display_header_footer_opt);
   std::string footer_string, header_string;
-  base::DictValue* dict = &(*g_nw_print_options);
-  if (dict) {
-    base::DictValue* media_size_value = dict->FindDict(printing::kSettingMediaSize);
-    base::DictValue* custom_margins = dict->FindDict(printing::kSettingMarginsCustom);
-    std::optional<bool> display_header_footer;
+  base::DictValue* nw_print_options = &(*g_nw_print_options);
+  if (nw_print_options) {
+    base::DictValue* media_size_value =
+        nw_print_options->FindDict(printing::kSettingMediaSize);
+    base::DictValue* custom_margins =
+        nw_print_options->FindDict(printing::kSettingMarginsCustom);
 
-    if (media_size_value && media_size_value->empty())
+    if (media_size_value && media_size_value->empty()) {
       settings.Set(printing::kSettingMediaSize, media_size_value->Clone());
-    display_header_footer = (*g_nw_print_options).FindBool(printing::kSettingHeaderFooterEnabled);
-    if (display_header_footer)
-      settings.Set(printing::kSettingHeaderFooterEnabled, *display_header_footer);
-    std::optional<bool> landscape = (*g_nw_print_options).FindBool(printing::kSettingLandscape);
-    if (landscape)
+    }
+    std::optional<bool> display_header_footer =
+        nw_print_options->FindBool(printing::kSettingHeaderFooterEnabled);
+    if (display_header_footer) {
+      settings.Set(printing::kSettingHeaderFooterEnabled,
+                   *display_header_footer);
+    }
+    std::optional<bool> landscape =
+        nw_print_options->FindBool(printing::kSettingLandscape);
+    if (landscape) {
       settings.Set(printing::kSettingLandscape, *landscape);
-    std::optional<bool> backgrounds = (*g_nw_print_options).FindBool(printing::kSettingShouldPrintBackgrounds);
-    if (backgrounds)
+    }
+    std::optional<bool> backgrounds =
+        nw_print_options->FindBool(printing::kSettingShouldPrintBackgrounds);
+    if (backgrounds) {
       settings.Set(printing::kSettingShouldPrintBackgrounds, *backgrounds);
-    std::optional<int> margins_type = dict->FindInt(printing::kSettingMarginsType);
-    if (margins_type)
+    }
+    std::optional<int> margins_type =
+        nw_print_options->FindInt(printing::kSettingMarginsType);
+    if (margins_type) {
       settings.Set(printing::kSettingMarginsType, *margins_type);
-    if (custom_margins && !custom_margins->empty())
+    }
+    if (custom_margins && !custom_margins->empty()) {
       settings.Set(printing::kSettingMarginsCustom, custom_margins->Clone());
-    std::optional<int> scale = dict->FindInt(printing::kSettingScaleFactor);
-    if (scale)
+    }
+    std::optional<int> scale =
+        nw_print_options->FindInt(printing::kSettingScaleFactor);
+    if (scale) {
       settings.Set(printing::kSettingScaleFactor, *scale);
-    std::string* str = dict->FindString("footerString");
-    if (str)
-      footer_string = *str;
-    str = dict->FindString("headerString");
-    if (str)
-      header_string = *str;
+    }
+    if (const std::string* footer =
+            nw_print_options->FindString("footerString")) {
+      footer_string = *footer;
+    }
+    if (const std::string* header =
+            nw_print_options->FindString("headerString")) {
+      header_string = *header;
+    }
   }
   if (display_header_footer_opt.value_or(false)) {
     settings.Set(kSettingHeaderFooterTitle, initiator->GetTitle());
@@ -701,14 +721,16 @@ void PrintPreviewHandler::HandleGetPreview(const base::ListValue& args) {
     url_sanitizer.ClearUsername();
     url_sanitizer.ClearPassword();
     const GURL& initiator_url = initiator->GetLastCommittedURL();
-    if (footer_string.empty())
-    settings.Set(kSettingHeaderFooterURL,
-                 url_formatter::FormatUrl(
-                     initiator_url.ReplaceComponents(url_sanitizer)));
-    else
+    if (footer_string.empty()) {
+      settings.Set(kSettingHeaderFooterURL,
+                   url_formatter::FormatUrl(
+                       initiator_url.ReplaceComponents(url_sanitizer)));
+    } else {
       settings.Set(printing::kSettingHeaderFooterURL, footer_string);
-    if (!header_string.empty())
+    }
+    if (!header_string.empty()) {
       settings.Set(printing::kSettingHeaderFooterTitle, header_string);
+    }
   }
 
   VLOG(1) << "Print preview request start";
@@ -736,16 +758,18 @@ void PrintPreviewHandler::HandleDoPrint(const base::ListValue& args) {
 
   base::DictValue settings = GetSettingsDictionary(json_str);
   const UserActionBuckets user_action = DetermineUserAction(settings);
-  base::DictValue* dict = &(*g_nw_print_options);
-  if (dict) {
-    base::ListValue* page_range_array = dict->FindList(printing::kSettingPageRange);
+  base::DictValue* nw_print_options = &(*g_nw_print_options);
+  if (nw_print_options) {
+    base::ListValue* page_range_array =
+        nw_print_options->FindList(printing::kSettingPageRange);
     bool changed = false;
 
     if (page_range_array && !page_range_array->empty()) {
       changed = true;
       settings.Set(printing::kSettingPageRange, page_range_array->Clone());
     }
-    std::optional<int> copies = dict->FindInt(printing::kSettingCopies);
+    std::optional<int> copies =
+        nw_print_options->FindInt(printing::kSettingCopies);
     if (copies) {
       changed = true;
       settings.Set(printing::kSettingCopies, *copies);

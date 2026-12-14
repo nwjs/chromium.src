@@ -92,9 +92,9 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
         GetXDGDirectory(env.get(), kXdgConfigHomeEnvVar, kDotConfigDir);
   }
 
-#if 0 //BUILDFLAG(GOOGLE_CHROME_FOR_TESTING_BRANDING)
+#if 0  // BUILDFLAG(GOOGLE_CHROME_FOR_TESTING_BRANDING)
   std::string data_dir_basename = "google-chrome-for-testing";
-#elif 0 //BUILDFLAG(GOOGLE_CHROME_BRANDING)
+#elif 0  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
   std::string data_dir_basename = "google-chrome";
 #else
   std::string data_dir_basename = nw::package()->GetName();

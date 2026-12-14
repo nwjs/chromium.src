@@ -31,6 +31,7 @@
 #include "base/threading/hang_watcher.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
+#include "components/services/storage/public/cpp/buckets/bucket_locator.h"
 #include "components/viz/host/gpu_client.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_frame_proxy_host.h"
@@ -83,9 +84,14 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "services/network/public/cpp/cross_origin_embedder_policy.h"
+#include "services/network/public/cpp/document_isolation_policy.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/chrome_debug_urls.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/mojom/cache_storage/cache_storage.mojom.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "base/features.h"
@@ -538,7 +544,6 @@ IN_PROC_BROWSER_TEST_P(RenderProcessHostTest, KillProcessZerosAudioStreams) {
                                 shell()->web_contents()->GetPrimaryMainFrame(),
                                 run_loop.QuitClosure());
 
-    std::string result;
     EXPECT_EQ("OK", EvalJs(shell(), "StartOscillator();"))
         << "Failed to execute javascript.";
     run_loop.Run();
@@ -607,7 +612,6 @@ IN_PROC_BROWSER_TEST_F(CaptureStreamRenderProcessHostTest,
       shell(), embedded_test_server()->GetURL("/media/getusermedia.html")));
   RenderProcessHostImpl* rph = static_cast<RenderProcessHostImpl*>(
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess());
-  std::string result;
   EXPECT_TRUE(ExecJs(shell(), "getUserMediaAndExpectSuccess({video: true});"))
       << "Failed to execute javascript.";
   EXPECT_EQ(1, rph->get_media_stream_count_for_testing());
@@ -622,7 +626,6 @@ IN_PROC_BROWSER_TEST_F(CaptureStreamRenderProcessHostTest,
       shell(), embedded_test_server()->GetURL("/media/getusermedia.html")));
   RenderProcessHostImpl* rph = static_cast<RenderProcessHostImpl*>(
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess());
-  std::string result;
   EXPECT_TRUE(ExecJs(shell(), "getUserMediaAndStop({video: true});"))
       << "Failed to execute javascript.";
   EXPECT_EQ(0, rph->get_media_stream_count_for_testing());
@@ -646,7 +649,6 @@ IN_PROC_BROWSER_TEST_F(CaptureStreamRenderProcessHostTest,
       shell(), embedded_test_server()->GetURL("/media/getusermedia.html")));
   RenderProcessHostImpl* rph = static_cast<RenderProcessHostImpl*>(
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess());
-  std::string result;
   EXPECT_TRUE(ExecJs(shell(), "getUserMediaAndExpectSuccess({video: true});"))
       << "Failed to execute javascript.";
   EXPECT_EQ(1, rph->get_media_stream_count_for_testing());
@@ -689,7 +691,6 @@ IN_PROC_BROWSER_TEST_F(CaptureStreamRenderProcessHostTest,
       shell(), embedded_test_server()->GetURL("/media/getusermedia.html")));
   RenderProcessHostImpl* rph = static_cast<RenderProcessHostImpl*>(
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess());
-  std::string result;
   EXPECT_TRUE(ExecJs(
       shell(), "getUserMediaAndExpectSuccess({video: false, audio: true});"))
       << "Failed to execute javascript.";
@@ -706,7 +707,6 @@ IN_PROC_BROWSER_TEST_F(CaptureStreamRenderProcessHostTest,
       shell(), embedded_test_server()->GetURL("/media/getusermedia.html")));
   RenderProcessHostImpl* rph = static_cast<RenderProcessHostImpl*>(
       shell()->web_contents()->GetPrimaryMainFrame()->GetProcess());
-  std::string result;
   EXPECT_TRUE(ExecJs(
       shell(), "getUserMediaAndExpectSuccess({video: false, audio: true});"))
       << "Failed to execute javascript.";
@@ -3230,4 +3230,29 @@ IN_PROC_BROWSER_TEST_F(DiscardFrameBrowserTest,
   watcher.Wait();
   EXPECT_FALSE(process->IsInitializedAndNotDead());
 }
+
+IN_PROC_BROWSER_TEST_F(RenderProcessHostTestBase,
+                       BindCacheStorageOpaqueStorageKeyDropped) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("/simple_page.html")));
+
+  RenderProcessHost* rph =
+      shell()->web_contents()->GetPrimaryMainFrame()->GetProcess();
+  ASSERT_TRUE(rph);
+
+  mojo::Remote<blink::mojom::CacheStorage> cache_storage;
+  const storage::BucketLocator opaque_bucket =
+      storage::BucketLocator::ForDefaultBucket(
+          blink::StorageKey::CreateFirstParty(url::Origin()));
+  rph->BindCacheStorage(network::CrossOriginEmbedderPolicy(),
+                        /*coep_reporter_remote=*/mojo::NullRemote(),
+                        network::DocumentIsolationPolicy(),
+                        /*dip_reporter_remote=*/mojo::NullRemote(),
+                        opaque_bucket,
+                        cache_storage.BindNewPipeAndPassReceiver());
+  cache_storage.FlushForTesting();
+  EXPECT_FALSE(cache_storage.is_connected());
+}
+
 }  // namespace content

@@ -13,7 +13,7 @@ OmniboxPopupView::OmniboxPopupView(OmniboxController* controller)
 
 OmniboxPopupView::~OmniboxPopupView() = default;
 
-OmniboxPopupPresenterBase* OmniboxPopupView::presenter() {
+OmniboxPopupHost* OmniboxPopupView::popup_host() const {
   return nullptr;
 }
 

@@ -33,6 +33,7 @@
 #include "components/services/storage/public/cpp/buckets/bucket_id.h"
 #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
+#include "content/browser/cross_origin_storage/cross_origin_storage_file_handle_impl.h"
 #include "content/browser/file_system_access/features.h"
 #include "content/browser/file_system_access/file_system_access.pb.h"
 #include "content/browser/file_system_access/file_system_access_access_handle_host_impl.h"
@@ -422,6 +423,15 @@ bool IsValidTransferToken(FileSystemAccessTransferTokenImpl* token,
     return false;
   }
 
+  // Cross-Origin Storage handles cannot be transferred into contexts that
+  // forbid unpartitioned storage access (such as credentialless iframes and
+  // fenced frames) or third-party partitioned contexts.
+  if (token->cross_origin_storage_data().has_value() &&
+      (expected_storage_key.ForbidsUnpartitionedStorageAccess() ||
+       expected_storage_key.IsThirdPartyContext())) {
+    return false;
+  }
+
   // kFileSystemTypeTemporary is the sandboxed OPFS backend. OPFS handles are
   // partitioned by StorageKey, so the redeeming context's StorageKey must match
   // the token's, not just its origin.
@@ -449,6 +459,10 @@ HandleType HandleTypeFromFileInfo(base::File::Error result,
 void HandleTransferTokenAsDefaultDirectory(
     FileSystemAccessTransferTokenImpl* token,
     PathInfo& info) {
+  if (token->cross_origin_storage_data().has_value()) {
+    return;
+  }
+
   auto token_url_type = token->url().type();
   auto token_url_mount_type = token->url().mount_type();
 
@@ -544,8 +558,11 @@ void DidCheckIfDefaultDirectoryExists(
 
 FileSystemAccessManagerImpl::SharedHandleState::SharedHandleState(
     scoped_refptr<FileSystemAccessPermissionGrant> read_grant,
-    scoped_refptr<FileSystemAccessPermissionGrant> write_grant)
-    : read_grant(std::move(read_grant)), write_grant(std::move(write_grant)) {
+    scoped_refptr<FileSystemAccessPermissionGrant> write_grant,
+    std::optional<base::FilePath> read_blocklist_exempt_path)
+    : read_grant(std::move(read_grant)),
+      write_grant(std::move(write_grant)),
+      read_blocklist_exempt_path(std::move(read_blocklist_exempt_path)) {
   CHECK(this->read_grant, base::NotFatalUntil::M159);
   CHECK(this->write_grant, base::NotFatalUntil::M159);
 }
@@ -1103,10 +1120,15 @@ void FileSystemAccessManagerImpl::
     return;
   }
 
+  // Single-file drag-and-drop handles intentionally skip the sensitive-entry
+  // blocklist at token redemption (see crbug.com/40061211), so preserve that
+  // exemption for read-only `AsBlob()` calls on the exact dropped path.
   SharedHandleState shared_handle_state =
       GetSharedHandleStateForNonSandboxedPath(
           path_info, binding_context.storage_key, file_type,
-          AccessTrigger::kDragAndDrop);
+          AccessTrigger::kDragAndDrop,
+          file_type == HandleType::kFile ? std::make_optional(url.path())
+                                         : std::nullopt);
 
   blink::mojom::FileSystemAccessEntryPtr entry;
   if (file_type == HandleType::kDirectory) {
@@ -1333,6 +1355,7 @@ void FileSystemAccessManagerImpl::DidResolveForSerializeHandle(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (!resolved_token || resolved_token->origin().opaque() ||
+      resolved_token->cross_origin_storage_data().has_value() ||
       !IsValidTransferToken(resolved_token, storage_key,
                             resolved_token->type())) {
     std::move(callback).Run({});
@@ -1416,12 +1439,10 @@ void FileSystemAccessManagerImpl::DeserializeHandle(
         // Use the default storage bucket.
         context_->quota_manager_proxy()->UpdateOrCreateBucket(
             storage::BucketInitParams::ForDefaultBucket(storage_key),
-            base::SequencedTaskRunner::GetCurrentDefault(),
             std::move(bucket_callback));
       } else {
         context_->quota_manager_proxy()->GetBucketById(
             storage::BucketId::FromUnsafeValue(data.sandboxed().bucket_id()),
-            base::SequencedTaskRunner::GetCurrentDefault(),
             std::move(bucket_callback));
       }
       break;
@@ -1516,14 +1537,18 @@ blink::mojom::FileSystemAccessEntryPtr
 FileSystemAccessManagerImpl::CreateFileEntryFromPath(
     const BindingContext& binding_context,
     const content::PathInfo& file_path_info,
-    AccessTrigger access_trigger) {
+    AccessTrigger access_trigger,
+    SensitiveEntryReadCheck read_check) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   storage::FileSystemURL url = CreateFileSystemURLFromPath(file_path_info);
 
   SharedHandleState shared_handle_state =
       GetSharedHandleStateForNonSandboxedPath(
           file_path_info, binding_context.storage_key, HandleType::kFile,
-          access_trigger);
+          access_trigger,
+          read_check == SensitiveEntryReadCheck::kSkip
+              ? std::make_optional(url.path())
+              : std::nullopt);
 
   return blink::mojom::FileSystemAccessEntry::New(
       blink::mojom::FileSystemAccessHandle::NewFile(
@@ -1574,9 +1599,10 @@ FileSystemAccessManagerImpl::CreateDirectoryHandle(
     const storage::FileSystemURL& url,
     const SharedHandleState& handle_state) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // TODO(crbug.com/569993648): CHECK-exclusion: Convert to a CHECK once we are
-  // confident it won't be triggered.
-  DCHECK(url.is_valid());
+  CHECK(url.is_valid(), base::NotFatalUntil::M161);
+  // Directory handles must never inherit a single-file read-blocklist
+  // exemption.
+  CHECK(!handle_state.read_blocklist_exempt_path.has_value());
 
   mojo::PendingRemote<blink::mojom::FileSystemAccessDirectoryHandle> result;
   directory_receivers_.Add(
@@ -1734,6 +1760,22 @@ void FileSystemAccessManagerImpl::CreateTransferToken(
 }
 
 void FileSystemAccessManagerImpl::CreateTransferToken(
+    const CrossOriginStorageFileHandleImpl& file,
+    mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken>
+        receiver) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  auto token_impl = std::make_unique<FileSystemAccessTransferTokenImpl>(
+      file.origin(),
+      FileSystemAccessTransferTokenImpl::CrossOriginStorageData(
+          file.registry(), file.blob_storage_context(), file.hash(),
+          file.access_spec(), file.is_writable(), file.may_read()),
+      this, std::move(receiver));
+  auto token = token_impl->token();
+  transfer_tokens_.emplace(token, std::move(token_impl));
+}
+
+void FileSystemAccessManagerImpl::CreateTransferToken(
     const FileSystemAccessDirectoryHandleImpl& directory,
     mojo::PendingReceiver<blink::mojom::FileSystemAccessTransferToken>
         receiver) {
@@ -1777,6 +1819,12 @@ void FileSystemAccessManagerImpl::DidResolveTransferTokenForFileHandle(
     // cannot determine which render process is compromised. Is it the post
     // message sender or receiver? Because of this, the FileSystemAccessManager
     // closes the FileHandle pipe and ignores the error.
+    return;
+  }
+
+  if (resolved_token->cross_origin_storage_data().has_value()) {
+    file_receivers_.Add(resolved_token->CreateCrossOriginStorageFileHandle(),
+                        std::move(file_handle_receiver));
     return;
   }
 
@@ -2114,7 +2162,8 @@ void FileSystemAccessManagerImpl::OnCheckPathsAgainstEnterprisePolicy(
   result_entries.reserve(entries.size());
   for (const auto& entry : entries) {
     result_entries.push_back(
-        CreateFileEntryFromPath(binding_context, entry, AccessTrigger::kOpen));
+        CreateFileEntryFromPath(binding_context, entry, AccessTrigger::kOpen,
+                                SensitiveEntryReadCheck::kEnforce));
   }
 
   std::move(callback).Run(file_system_access_error::Ok(),
@@ -2172,6 +2221,16 @@ void FileSystemAccessManagerImpl::DidChooseDirectory(
   }
 
   storage::FileSystemURL url = CreateFileSystemURLFromPath(entry);
+  // The URL is only cracked now, after the permission prompt. If `entry` is on
+  // an external mount point that was revoked in the meantime, e.g. because the
+  // volume was unmounted on ChromeOS while the prompt was showing, the URL is
+  // invalid. Handles must not be created for such invalid URLs.
+  if (!url.is_valid()) {
+    std::move(callback).Run(file_system_access_error::FromFileError(
+                                base::File::FILE_ERROR_NOT_FOUND),
+                            std::move(result_entries));
+    return;
+  }
 
   result_entries.push_back(blink::mojom::FileSystemAccessEntry::New(
       blink::mojom::FileSystemAccessHandle::NewDirectory(CreateDirectoryHandle(
@@ -2280,8 +2339,11 @@ FileSystemAccessManagerImpl::GetSharedHandleStateForNonSandboxedPath(
     const content::PathInfo& path_info,
     const blink::StorageKey& storage_key,
     HandleType handle_type,
-    FileSystemAccessPermissionContext::AccessTrigger access_trigger) {
+    FileSystemAccessPermissionContext::AccessTrigger access_trigger,
+    std::optional<base::FilePath> read_blocklist_exempt_path) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(!read_blocklist_exempt_path.has_value() ||
+        handle_type == HandleType::kFile);
 
   scoped_refptr<FileSystemAccessPermissionGrant> read_grant, write_grant;
   if (storage_key.IsThirdPartyContext()) {
@@ -2332,11 +2394,15 @@ FileSystemAccessManagerImpl::GetSharedHandleStateForNonSandboxedPath(
   }
 
   if (shared_handle_state_callback_for_test_) {
-    return shared_handle_state_callback_for_test_.Run(read_grant,  // IN-TEST
-                                                      write_grant);
+    SharedHandleState test_state =
+        shared_handle_state_callback_for_test_.Run(read_grant,  // IN-TEST
+                                                   write_grant);
+    return SharedHandleState(test_state.read_grant, test_state.write_grant,
+                             std::move(read_blocklist_exempt_path));
   }
 
-  return SharedHandleState(std::move(read_grant), std::move(write_grant));
+  return SharedHandleState(std::move(read_grant), std::move(write_grant),
+                           std::move(read_blocklist_exempt_path));
 }
 
 FileSystemAccessHandleBase::SharedHandleState
@@ -2448,7 +2514,6 @@ void FileSystemAccessManagerImpl::CleanupAccessHandleCapacityAllocationImpl(
   context_->quota_manager_proxy()->NotifyBucketModified(
       storage::QuotaClientType::kFileSystem, *url.bucket(), -overallocation,
       base::Time::Now(),
-      /*callback_task_runner=*/base::SequencedTaskRunner::GetCurrentDefault(),
       std::move(callback));
 }
 
@@ -2483,17 +2548,18 @@ void FileSystemAccessManagerImpl::ResolveTransferToken(
         transfer_token,
     ResolveTransferTokenCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  ResolveTransferToken(std::move(transfer_token),
-                       base::BindOnce(
-                           [](ResolveTransferTokenCallback callback,
-                              FileSystemAccessTransferTokenImpl* token) {
-                             if (!token) {
-                               std::move(callback).Run(std::nullopt);
-                               return;
-                             }
-                             std::move(callback).Run(token->url());
-                           },
-                           std::move(callback)));
+  ResolveTransferToken(
+      std::move(transfer_token),
+      base::BindOnce(
+          [](ResolveTransferTokenCallback callback,
+             FileSystemAccessTransferTokenImpl* token) {
+            if (!token || token->cross_origin_storage_data().has_value()) {
+              std::move(callback).Run(std::nullopt);
+              return;
+            }
+            std::move(callback).Run(token->url());
+          },
+          std::move(callback)));
 }
 
 base::WeakPtr<FileSystemAccessManagerImpl>
@@ -2603,7 +2669,7 @@ bool FileSystemAccessManagerImpl::IsSafePathComponent(
   }
 
   // Extensions with `safe_browsing::DownloadFileType::DANGEROUS` type, per
-  // components/safe_browsing/content/resources/download_file_types.asciipb,
+  // components/safe_browsing/content/resources/download_file_types/download_file_types.asciipb,
   // are considered unsafe, with an exception of ".local" extensions.
   if (extension_lower != FILE_PATH_LITERAL("local") && permission_context_ &&
       permission_context_->IsFileTypeDangerous(component)) {

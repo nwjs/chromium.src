@@ -53,6 +53,7 @@ void RootTabCollectionNode::Init() {
   tab_strip_model_->Root()->AddObserver(this);
   tab_strip_model_->SetTabStripUI(this);
   add_node_view_to_parent_.Run(Initialize());
+  UpdateAccessibleTabIndices();
 }
 
 void RootTabCollectionNode::Reset() {
@@ -104,6 +105,7 @@ void RootTabCollectionNode::OnChildrenAdded(
         ->AddNewChild(GetPassKey(), child, position.index,
                       /*perform_initialization=*/insert_from_detached);
   }
+  UpdateAccessibleTabIndices();
   on_children_added_callback_list_.Notify(handles);
 }
 
@@ -124,6 +126,7 @@ void RootTabCollectionNode::OnChildrenRemoved(
     parent_node->RemoveChild(GetPassKey(), handle,
                              /*perform_deinitialization=*/false);
   }
+  UpdateAccessibleTabIndices();
   on_children_removed_callback_list_.Notify();
 }
 
@@ -173,6 +176,7 @@ void RootTabCollectionNode::OnChildMoved(
   }
 
   TabCollectionNode* final_moved_node = GetNodeForHandle(moved_node_handle);
+  UpdateAccessibleTabIndices();
   on_child_moved_callback_list_.Notify(final_moved_node);
 }
 
@@ -271,6 +275,20 @@ void RootTabCollectionNode::OnTabGroupFocusChanged(
   }
 }
 
+void RootTabCollectionNode::OnTabGroupPromoted(
+    const tab_groups::TabGroupId& group_id) {
+  if (tab_strip_model_->closing_all()) {
+    return;
+  }
+
+  // Ephemeral groups do not theme the browser, so the focused group needs its
+  // focus mode theme applied once it is promoted. The theme change also
+  // refreshes the group's views, which cache whether the group is ephemeral.
+  if (tab_strip_model_->GetFocusedGroup() == group_id) {
+    GetController()->UpdateFocusModeTheme(group_id);
+  }
+}
+
 void RootTabCollectionNode::NotifyTabSelectionChanged(
     const std::set<tabs::TabInterface*>& changed_tabs) {
   std::set<TabCollectionNode*> nodes_to_notify;
@@ -303,4 +321,24 @@ void RootTabCollectionNode::NotifyTabSelectionChanged(
   for (auto* node : nodes_to_notify) {
     node->NotifyTabSelectionChanged();
   }
+}
+
+void RootTabCollectionNode::UpdateAccessibleTabIndices() {
+  if (tab_strip_model_->closing_all()) {
+    return;
+  }
+
+  const int num_tabs = tab_strip_model_->count();
+  int pos_in_set = 0;
+  auto update_indices = [&](this const auto& self,
+                            TabCollectionNode& node) -> void {
+    if (node.type() == TabCollectionNode::Type::TAB) {
+      node.UpdateAccessibleTabIndex(++pos_in_set, num_tabs);
+      return;
+    }
+    for (const auto& child : node.children()) {
+      self(*child);
+    }
+  };
+  update_indices(*this);
 }

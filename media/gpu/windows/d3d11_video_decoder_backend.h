@@ -53,6 +53,7 @@ class MEDIA_GPU_EXPORT D3D11VideoDecoderBackend
                             uint8_t bit_depth,
                             VideoChromaSampling chroma_sampling,
                             int max_decode_requests,
+                            const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
                             MediaLog* media_log) override;
   std::unique_ptr<D3DTextureWrapper> CreateOutputTextureWrapper(
       TextureSelector* texture_selector,
@@ -75,6 +76,7 @@ class MEDIA_GPU_EXPORT D3D11VideoDecoderBackend
       MediaLog* media_log,
       base::OnceCallback<void(scoped_refptr<D3DPictureBuffer>)> init_done_cb)
       override;
+  void ReleaseResources() override;
   bool ShouldUseDXVADeviceForHEVCRangeExtension(
       const VideoDecoderConfig& config) const override;
   VideoDecoderType GetDecoderType() const override;

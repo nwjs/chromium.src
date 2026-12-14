@@ -32,6 +32,7 @@ extern const base::FeatureParam<double> kWebViewCacheSizeLimitMultiplier;
 extern const base::FeatureParam<int> kWebViewCacheSizeLimitMinimum;
 extern const base::FeatureParam<int> kWebViewCacheSizeLimitMaximum;
 extern const base::FeatureParam<double> kWebViewCodeCacheSizeLimitMultiplier;
+BASE_DECLARE_FEATURE(kWebViewContentRestrictionRequestBodySupport);
 BASE_DECLARE_FEATURE(kWebViewContentRestrictionSupport);
 extern const base::FeatureParam<base::TimeDelta>
     kWebViewContentRestrictionTimeout;
@@ -87,6 +88,7 @@ BASE_DECLARE_FEATURE(kWebViewPrefetchNativeLibrary);
 BASE_DECLARE_FEATURE(kWebViewPrefetchOffTheMainThread);
 BASE_DECLARE_FEATURE(kWebViewPrefetchPruneStaleWrappers);
 BASE_DECLARE_FEATURE(kWebViewPreloadServingMetrics);
+BASE_DECLARE_FEATURE(kWebViewPreserveGoogleAccountMirroring);
 enum class AwPrewarmDictionaryCleanupMode {
   kEventsOnly = 0,
   kTimerOnly = 1,

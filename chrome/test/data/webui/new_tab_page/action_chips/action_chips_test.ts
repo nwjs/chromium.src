@@ -4,9 +4,9 @@
 
 import 'chrome://new-tab-page/lazy_load.js';
 
-import {ActionChipsApiProxyImpl, ActionChipsRetrievalState} from 'chrome://new-tab-page/lazy_load.js';
+import {ActionChipsRetrievalState} from 'chrome://new-tab-page/lazy_load.js';
 import type {ActionChipClickDetail, ActionChipsElement} from 'chrome://new-tab-page/lazy_load.js';
-import {ActionChipsHandlerRemote, ActionChipsPageCallbackRouter as PageCallbackRouter, IconType, InputSource, QueryActionOverride, SearchboxOverride, SuggestInventory} from 'chrome://new-tab-page/new_tab_page.js';
+import {ActionChipsHandlerRemote, actionChipsProxyFactory, IconType, InputSource, QueryActionOverride, SearchboxOverride, SuggestInventory} from 'chrome://new-tab-page/new_tab_page.js';
 import type {ActionChip, ActionChipsPageRemote as PageRemote, TabInfo} from 'chrome://new-tab-page/new_tab_page.js';
 import {WindowProxy} from 'chrome://new-tab-page/new_tab_page.js';
 import type {TabUpload} from 'chrome://resources/cr_components/composebox/common.js';
@@ -102,7 +102,9 @@ suite('NewTabPageActionChipsTest', () => {
     windowTimestampEnd: number;
     prefersReducedMotion: boolean;
     disablementContextMenuEnabled: boolean;
+    isAndroid: boolean;
     ntpSmallActionChipsEnabled: boolean;
+    ntpSmallActionChipsUncappedWidthEnabled: boolean;
   }
 
   async function initializeChips(
@@ -113,7 +115,9 @@ suite('NewTabPageActionChipsTest', () => {
       windowTimestampEnd: Date.now().valueOf() + 1,
       prefersReducedMotion: false,
       disablementContextMenuEnabled: true,
+      isAndroid: false,
       ntpSmallActionChipsEnabled: false,
+      ntpSmallActionChipsUncappedWidthEnabled: false,
     };
     const options = {...defaultOptions, ...providedOptions};
     const actionChips: ActionChip[] = options.actionChips.map(
@@ -139,9 +143,12 @@ suite('NewTabPageActionChipsTest', () => {
 
     loadTimeData.overrideValues({
       addTabUploadDelayOnActionChipClick: true,
+      isAndroid: options.isAndroid,
       ntpNextDisablementContextMenuEnabled:
           options.disablementContextMenuEnabled,
       ntpSmallActionChipsEnabled: options.ntpSmallActionChipsEnabled,
+      ntpSmallActionChipsUncappedWidthEnabled:
+          options.ntpSmallActionChipsUncappedWidthEnabled,
     });
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     if (options.prefersReducedMotion) {
@@ -159,15 +166,12 @@ suite('NewTabPageActionChipsTest', () => {
   }
 
   setup(() => {
-    const callbackRouter = new PageCallbackRouter();
     handler = installMock(ActionChipsHandlerRemote, (mock) => {
-      ActionChipsApiProxyImpl.setInstance({
-        getHandler: () => mock,
-        getCallbackRouter: () => callbackRouter,
-      });
+      const {instance, remote} = actionChipsProxyFactory.createForTest(mock);
+      actionChipsProxyFactory.setInstance(instance);
+      pageRemote = remote;
     });
     windowProxy = installMock(WindowProxy);
-    pageRemote = callbackRouter.$.bindNewPipeAndPassRemote();
   });
 
   test('should render base chips', async () => {
@@ -1063,6 +1067,123 @@ suite('NewTabPageActionChipsTest', () => {
           assertTrue(!!chip);
           const bodyElement = chip.querySelector('.chip-body');
           assertEquals(null, bodyElement);
+        });
+
+    test('does not truncate a 45 character title', async () => {
+      await initializeChips({
+        ntpSmallActionChipsEnabled: true,
+        ntpSmallActionChipsUncappedWidthEnabled: true,
+        actionChips: [{
+          suggestTemplateInfo: {
+            typeIcon: IconType.kGlobeWithSearchLoop,
+            primaryText: 'Ask about the pages you have recently visited',
+            secondaryText: null,
+          },
+          suggestion: '',
+          tab: null,
+        }],
+      });
+      const title = chips.shadowRoot.querySelector<HTMLElement>('.chip-title');
+      assertTrue(!!title);
+      assertEquals(title.clientWidth, title.scrollWidth);
+    });
+
+    test(
+        'keeps chips on one row when they fit the available width',
+        async () => {
+          const chip: TestActionChip = {
+            suggestTemplateInfo: {
+              typeIcon: IconType.kGlobeWithSearchLoop,
+              primaryText: 'Ask about the pages you have recently visited',
+              secondaryText: null,
+            },
+            suggestion: '',
+            tab: null,
+          };
+          await initializeChips({
+            ntpSmallActionChipsEnabled: true,
+            actionChips: [chip, chip, chip],
+          });
+          chips.style.display = 'block';
+          chips.style.width = '1000px';
+          const allChips = chips.shadowRoot.querySelectorAll<HTMLButtonElement>(
+              '.action-chip');
+          assertEquals(3, allChips.length);
+          assertEquals(allChips[0]!.offsetTop, allChips[2]!.offsetTop);
+        });
+
+    // Android Desktop Tests
+    test('applies Android typography and cap-height alignment', async () => {
+      await initializeChips({
+        isAndroid: true,
+        ntpSmallActionChipsEnabled: true,
+      });
+      assertTrue(chips.hasAttribute('is-android'));
+      const title = chips.shadowRoot.querySelector<HTMLElement>('.chip-title');
+      assertTrue(!!title);
+      const style = getComputedStyle(title);
+      assertEquals('14px', style.fontSize);
+      assertEquals('500', style.fontWeight);
+      assertEquals('20px', style.lineHeight);
+      assertEquals('clip', style.overflowX);
+      assertEquals('visible', style.overflowY);
+      assertEquals('trim-both', style.getPropertyValue('text-box-trim'));
+      assertEquals('cap alphabetic', style.getPropertyValue('text-box-edge'));
+    });
+
+    test(
+        'keeps desktop typography and alignment when not Android', async () => {
+          await initializeChips({
+            isAndroid: false,
+            ntpSmallActionChipsEnabled: true,
+          });
+          assertFalse(chips.hasAttribute('is-android'));
+          const title =
+              chips.shadowRoot.querySelector<HTMLElement>('.chip-title');
+          assertTrue(!!title);
+          const style = getComputedStyle(title);
+          assertEquals('13px', style.fontSize);
+          assertEquals('400', style.fontWeight);
+          assertEquals('20px', style.lineHeight);
+          assertEquals('hidden', style.overflowX);
+          assertEquals('hidden', style.overflowY);
+          assertEquals('none', style.getPropertyValue('text-box-trim'));
+        });
+
+    test(
+        'does not truncate a 45 character title or wrap 3 chips on Android',
+        async () => {
+          const chip: TestActionChip = {
+            suggestTemplateInfo: {
+              typeIcon: IconType.kGlobeWithSearchLoop,
+              primaryText: 'Ask about the pages you have recently visited',
+              secondaryText: null,
+            },
+            suggestion: '',
+            tab: null,
+          };
+          await initializeChips({
+            isAndroid: true,
+            ntpSmallActionChipsEnabled: true,
+            ntpSmallActionChipsUncappedWidthEnabled: true,
+            actionChips: [chip],
+          });
+          const title =
+              chips.shadowRoot.querySelector<HTMLElement>('.chip-title');
+          assertTrue(!!title);
+          assertEquals(title.clientWidth, title.scrollWidth);
+
+          await initializeChips({
+            isAndroid: true,
+            ntpSmallActionChipsEnabled: true,
+            actionChips: [chip, chip, chip],
+          });
+          chips.style.display = 'block';
+          chips.style.width = '1000px';
+          const allChips = chips.shadowRoot.querySelectorAll<HTMLButtonElement>(
+              '.action-chip');
+          assertEquals(3, allChips.length);
+          assertEquals(allChips[0]!.offsetTop, allChips[2]!.offsetTop);
         });
   });
 });

@@ -26,9 +26,6 @@ declare_args() {
       # PartitionAlloc-Everywhere is disabled in these configurations.
       !is_cronet_build && !is_asan && !is_hwasan && !is_lsan && !is_tsan &&
       !is_msan && !(is_win && is_debug)
-
-  # TODO(crbug.com/477186304): Remove this when enabling AllocToken.
-  use_alloc_token = false
 }
 
 # PartitionAlloc-Everywhere is disabled in these toolchains, regardless of
@@ -36,5 +33,14 @@ declare_args() {
 if (!toolchain_allows_use_partition_alloc_as_malloc ||
     toolchain_for_rust_host_build_tools || is_wasm ||
     (is_ios && ios_is_app_extension && !use_blink)) {
+  use_alloc_token = false
+}
+
+# NW.js disables PartitionAlloc-Everywhere on Linux (see
+# //build_overrides/partition_alloc.gni) because basic features such as the
+# builtin nw app do not work with it. Without PA-E the allocator shim does not
+# provide the __alloc_token_* entry points the instrumentation calls, so
+# AllocToken has to be off as well.
+if (!is_win) {
   use_alloc_token = false
 }

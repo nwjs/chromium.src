@@ -1058,9 +1058,8 @@ int HttpCache::Transaction::DoGetBackendComplete(int result) {
   }
 
   // Use PUT, DELETE, and PATCH only to invalidate existing stored entries.
-  if ((method_ == "PUT" || method_ == "DELETE" || method_ == "PATCH") &&
-      mode_ != READ_WRITE && mode_ != WRITE) {
-    mode_ = NONE;
+  if (method_ == "PUT" || method_ == "DELETE" || method_ == "PATCH") {
+    mode_ = (mode_ == READ_WRITE || mode_ == WRITE) ? READ_WRITE : NONE;
   }
 
   // Note that if mode_ == UPDATE (which is tied to external_validation_), the
@@ -2181,8 +2180,13 @@ int HttpCache::Transaction::DoSuccessfulSendRequest() {
   if (new_response_->headers->response_code() ==
           HTTP_REQUESTED_RANGE_NOT_SATISFIABLE &&
       (method_ == "GET" || method_ == "POST")) {
-    // If there is an active entry it may be destroyed with this transaction.
+    // Detach from any active entry so the 416 response body is read from the
+    // network rather than from cached data. Doom a newly created empty entry
+    // (`mode_ == WRITE`), while preserving an existing valid entry.
+    DoneWithEntry(mode_ != WRITE);
+    mode_ = NONE;
     SetResponse(*new_response_);
+    new_response_ = nullptr;
     TransitionToState(STATE_FINISH_HEADERS);
     return OK;
   }
@@ -2213,7 +2217,11 @@ int HttpCache::Transaction::DoUpdateCachedResponse() {
   response_.headers->Update(*new_response_->headers.get());
   response_.stale_revalidate_timeout = base::Time();
   response_.response_time = new_response_->response_time;
-  if (new_response_->headers->response_code() != net::HTTP_NOT_MODIFIED) {
+  // For partial requests `original_response_time` always follows
+  // `response_time` (see DoPartialHeadersReceived()), so keep the stored value
+  // consistent with what is returned to the consumer.
+  if (new_response_->headers->response_code() != net::HTTP_NOT_MODIFIED ||
+      partial_) {
     response_.original_response_time = new_response_->response_time;
   }
   response_.request_time = new_response_->request_time;
@@ -2410,6 +2418,16 @@ int HttpCache::Transaction::DoPartialHeadersReceived() {
   TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("net"),
                       "DoPartialHeadersReceived", track_for_state_change_);
   new_response_ = nullptr;
+
+  if (partial_) {
+    // Consumers may use `original_response_time` to detect whether the body
+    // is unchanged since a previous response. For partial requests, parts of
+    // the body may be fetched from the network after the headers have been
+    // returned, so this cannot be guaranteed. Set `original_response_time` to
+    // `response_time` unconditionally so that it changes on every validation
+    // and such consumers never see a stale value for a body that may differ.
+    response_.original_response_time = response_.response_time;
+  }
 
   if (partial_ && mode_ != NONE && !reading_) {
     // We are about to return the headers for a byte-range request to the user,
@@ -3057,22 +3075,22 @@ int HttpCache::Transaction::BeginCacheValidation() {
   }
 
   // If this is the first request (!reading_) of a 206 entry (is_sparse_) that
-  // doesn't actually cover the entire file (which with !reading would require
-  // partial->IsLastRange()), and the user is requesting the whole thing
-  // (!partial_->range_requested()), make sure to validate the first chunk,
+  // doesn't cover the whole requested range (which with !reading_ would
+  // require partial->IsLastRange()), make sure to validate the first chunk,
   // since afterwards it will be too late if it's actually out-of-date (or the
-  // server bungles invalidation). This is limited to the whole-file request
-  // as a targeted fix for https://crbug.com/888742 while avoiding extra
-  // requests in other cases, but the problem can occur more generally as well;
-  // it's just a lot less likely with applications actively using ranges.
-  // See https://crbug.com/902724 for the more general case.
-  bool first_read_of_full_from_partial =
-      is_sparse_ && !reading_ &&
-      (partial_ && !partial_->range_requested() && !partial_->IsLastRange());
+  // server bungles invalidation). See https://crbug.com/888742 and
+  // https://crbug.com/902724.
+  //
+  // This also guarantees that whenever any part of the body may be fetched
+  // from the network, a network response (and so a new `response_time`, which
+  // DoPartialHeadersReceived() copies to `original_response_time`) is
+  // received and stored before the headers are returned to the consumer.
+  bool first_read_of_incomplete_sparse_entry =
+      is_sparse_ && !reading_ && partial_ && !partial_->IsLastRange();
 
   if (partial_ && (is_sparse_ || truncated_) &&
       (!partial_->IsCurrentRangeCached() || invalid_range_ ||
-       first_read_of_full_from_partial)) {
+       first_read_of_incomplete_sparse_entry)) {
     // Force revalidation for sparse or truncated entries. Note that we don't
     // want to ignore the regular validation logic just because a byte range was
     // part of the request.
@@ -3871,7 +3889,6 @@ int HttpCache::Transaction::OnCacheReadError(int result, bool restart) {
   if (restart) {
     DCHECK(!reading_);
     DCHECK(!network_trans_.get());
-    done_headers_create_new_entry_ = false;
 
     // Since we are going to add this to a new entry, not recording histograms
     // or setting mode to NONE at this point by invoking the wrapper
@@ -3885,23 +3902,15 @@ int HttpCache::Transaction::OnCacheReadError(int result, bool restart) {
                           partial_ != nullptr);
     entry_.reset();
     is_sparse_ = false;
-    // It's OK to use PartialData::RestoreHeaders here as |restart| is only set
-    // when the HttpResponseInfo couldn't even be read, at which point it's
-    // too early for range info in |partial_| to have changed.
-    if (partial_) {
-      partial_->RestoreHeaders(&mutable_request_->extra_headers);
-    }
-    partial_.reset();
-    // OnCacheReadError(restart=true) is reached from the headers phase (e.g.,
-    // FPS filter mismatch in DoCacheReadResponseComplete), which can run
-    // *after* decompressor_ has been created at line 1701. Drop that state
-    // so the retry doesn't inherit a decompressor tied to the now-doomed
-    // entry. compressed_disk_offset_ is provably zero here (it's only
-    // advanced in DoCacheReadDataComplete, which can't run before the
-    // headers phase completes); TeardownDecompressor resets it for clarity
-    // and emits the HTTP_CACHE_DECOMPRESS EndEvent so the open phase
-    // doesn't dangle into the retry.
-    TeardownDecompressor("restart");
+    truncated_ = false;
+    vary_mismatch_ = false;
+    invalid_range_ = false;
+    couldnt_conditionalize_request_ = false;
+    response_ = HttpResponseInfo();
+    // Re-initialize request state (including `partial_` for Range requests,
+    // `done_headers_create_new_entry_`, `decompressor_`, and any
+    // No-Vary-Search state) before restarting from STATE_GET_BACKEND.
+    SetRequest(net_log_);
     TransitionToState(STATE_GET_BACKEND);
     return OK;
   }

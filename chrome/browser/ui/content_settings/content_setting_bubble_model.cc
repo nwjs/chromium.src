@@ -30,7 +30,6 @@
 #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
 #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
 #include "chrome/browser/download/download_request_limiter.h"
-#include "chrome/browser/infobars/infobar_features.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
 #include "chrome/browser/media/webrtc/permission_bubble_media_access_handler.h"
 #include "chrome/browser/permissions/permission_actions_history_factory.h"
@@ -38,7 +37,6 @@
 #include "chrome/browser/permissions/quiet_notification_permission_ui_config.h"
 #include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/collected_cookies_infobar_delegate.h"
 #include "chrome/browser/ui/content_settings/content_setting_bubble_model_delegate.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/url_identity.h"
@@ -56,7 +54,6 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/content_settings_utils.h"
 #include "components/custom_handlers/protocol_handler_registry.h"
-#include "components/infobars/content/content_infobar_manager.h"
 #include "components/permissions/constants.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_decision_auto_blocker.h"
@@ -90,10 +87,10 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/loader/network_utils.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/events/event.h"
 #include "ui/gfx/vector_icon_types.h"
@@ -101,7 +98,10 @@
 
 #if BUILDFLAG(IS_MAC)
 #include "base/mac/mac_util.h"
+#include "chrome/browser/apps/app_shim/app_shim_manager_mac.h"
 #include "chrome/browser/permissions/system/system_media_capture_permissions_mac.h"
+#include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
+#include "chrome/browser/web_applications/web_app_tab_helper.h"
 #endif
 
 using base::UserMetricsAction;
@@ -351,7 +351,7 @@ void ContentSettingSimpleBubbleModel::SetTitle() {
   };
 
   int title_id = [&]() {
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
     if (content_type() == ContentSettingsType::SMART_CARD_GUARD) {
       return IDS_ACCESSED_SMART_CARD_READER_TITLE;
     }
@@ -407,7 +407,7 @@ void ContentSettingSimpleBubbleModel::SetMessage() {
   };
 
   int message_id = [&]() {
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
     if (content_type() == ContentSettingsType::SMART_CARD_GUARD) {
       return IDS_ACCESSED_SMART_CARD_READER_BODY;
     }
@@ -915,14 +915,7 @@ void ContentSettingCookiesBubbleModel::CommitChanges() {
   // On some plattforms e.g. MacOS X it is possible to close a tab while the
   // cookies settings bubble is open. This resets the web contents to NULL.
   if (settings_changed()) {
-    if (infobars::IsInfoBarMigrated(
-            infobars::InfoBarDelegate::COLLECTED_COOKIES_INFOBAR_DELEGATE)) {
-      PageSpecificSiteDataDialogController::ShowCollectedCookiesInfoBar(
-          web_contents());
-    } else {
-      CollectedCookiesInfoBarDelegate::Create(
-          infobars::ContentInfoBarManager::FromWebContents(web_contents()));
-    }
+    PageSpecificSiteDataDialogController::ShowInfoBar(web_contents());
   }
   ContentSettingSingleRadioGroup::CommitChanges();
 }
@@ -949,8 +942,10 @@ class ContentSettingPopupBubbleModel
   // ContentSettingBubbleModel:
   void CommitChanges() override;
 
-  // PopupBlockerTabHelper::Observer:
+  // UrlListManager::Observer:
   void BlockedUrlAdded(int32_t id, const GURL& url) override;
+  void OnUrlListManagerDestroying(
+      blocked_content::UrlListManager* manager) override;
 
  private:
   void OnListItemClicked(int index, const ui::Event& event) override;
@@ -990,10 +985,18 @@ void ContentSettingPopupBubbleModel::BlockedUrlAdded(int32_t id,
   AddListItem(CreateUrlListItem(id, url));
 }
 
+void ContentSettingPopupBubbleModel::OnUrlListManagerDestroying(
+    blocked_content::UrlListManager* manager) {
+  url_list_observation_.Reset();
+}
+
 void ContentSettingPopupBubbleModel::OnListItemClicked(int index,
                                                        const ui::Event& event) {
   auto* helper =
       blocked_content::PopupBlockerTabHelper::FromWebContents(web_contents());
+  if (!helper) {
+    return;
+  }
   helper->ShowBlockedPopup(item_id_from_item_index(index),
                            ui::DispositionFromEventFlags(event.flags()));
   RemoveListItem(index);
@@ -1502,6 +1505,21 @@ ContentSettingNotificationsBubbleModel::ContentSettingNotificationsBubbleModel(
                                       ContentSettingsType::NOTIFICATIONS) {
   base::RecordAction(
       base::UserMetricsAction("ContentSettings.NotificationsDialog.Shown"));
+  if (std::optional<webapps::AppId> app_id =
+          web_app::WebAppTabHelper::GetAppIdForNotificationAttribution(
+              web_contents())) {
+    if (apps::AppShimManager* app_shim_manager = apps::AppShimManager::Get()) {
+      app_shim_manager->SynchronizeNotificationPermissionStatus(*app_id);
+    }
+    // `SynchronizeNotificationPermissionStatus()` is asynchronous, so this
+    // reads the status cached in `AppShimRegistry` prior to that sync. If macOS
+    // permission was already decided outside Chrome, clicking "Allow" will just
+    // cause the app shim to report the updated status without showing a prompt.
+    should_request_system_permission_ =
+        AppShimRegistry::Get()->GetNotificationPermissionStatusForApp(
+            *app_id) ==
+        AppShimRegistry::NotificationPermissionStatus::kNotDetermined;
+  }
   set_title(l10n_util::GetStringUTF16(IDS_NOTIFICATIONS_TURNED_OFF_IN_MACOS));
   AddListItem(ContentSettingBubbleModel::ListItem(
       &(features::IsRoundedIconsEnabled()
@@ -1511,7 +1529,9 @@ ContentSettingNotificationsBubbleModel::ContentSettingNotificationsBubbleModel(
       l10n_util::GetStringUTF16(IDS_TURNED_OFF), /*has_link=*/false,
       /*has_blocked_badge=*/false, 0));
   set_manage_text_style(ContentSettingBubbleModel::ManageTextStyle::kNone);
-  set_done_button_text(l10n_util::GetStringUTF16(IDS_OPEN_SETTINGS_LINK));
+  set_done_button_text(l10n_util::GetStringUTF16(
+      should_request_system_permission_ ? IDS_PERMISSION_ALLOW
+                                        : IDS_OPEN_SETTINGS_LINK));
   set_cancel_button_text(l10n_util::GetStringUTF16(IDS_PERMISSION_DONT_ALLOW));
 }
 
@@ -1522,6 +1542,33 @@ ContentSettingNotificationsBubbleModel::
 }
 
 void ContentSettingNotificationsBubbleModel::OnDoneButtonClicked() {
+  if (!web_contents()) {
+    return;
+  }
+
+  if (should_request_system_permission_) {
+    base::RecordAction(base::UserMetricsAction(
+        "ContentSettings.NotificationsDialog.AllowClicked"));
+    if (std::optional<webapps::AppId> app_id =
+            web_app::WebAppTabHelper::GetAppIdForNotificationAttribution(
+                web_contents());
+        app_id.has_value()) {
+      if (apps::AppShimManager* app_shim_manager =
+              apps::AppShimManager::Get()) {
+        app_shim_manager->ShowNotificationPermissionRequest(
+            *app_id,
+            base::BindOnce([](mac_notifications::mojom::RequestPermissionResult
+                                  result) {
+              base::UmaHistogramEnumeration(
+                  "Notifications.Permissions.AppShim.OSPermissionRequestResult."
+                  "FromNotificationsBubble",
+                  result);
+            }));
+      }
+    }
+    return;
+  }
+
   base::RecordAction(base::UserMetricsAction(
       "ContentSettings.NotificationsDialog.OpenSystemSettingsClicked"));
   system_permission_settings::OpenSystemSettings(
@@ -1745,9 +1792,17 @@ ContentSettingFramebustBlockBubbleModel::
 void ContentSettingFramebustBlockBubbleModel::OnListItemClicked(
     int index,
     const ui::Event& event) {
-  FramebustBlockTabHelper::From(
-      tabs::TabInterface::GetFromContents(web_contents()))
-      ->OnBlockedUrlClicked(index);
+  auto* tab = tabs::TabInterface::MaybeGetFromContents(web_contents());
+  auto* helper = tab ? FramebustBlockTabHelper::From(tab) : nullptr;
+  if (!helper) {
+    return;
+  }
+  helper->OnBlockedUrlClicked(index);
+}
+
+void ContentSettingFramebustBlockBubbleModel::OnUrlListManagerDestroying(
+    blocked_content::UrlListManager* manager) {
+  url_list_observation_.Reset();
 }
 
 ContentSettingFramebustBlockBubbleModel*
@@ -2085,7 +2140,7 @@ ContentSettingBubbleModel::CreateContentSettingBubbleModel(
     case ContentSettingsType::STORAGE_ACCESS:
       return std::make_unique<ContentSettingStorageAccessBubbleModel>(delegate,
                                                                       page);
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
     case ContentSettingsType::SMART_CARD_GUARD:
       return std::make_unique<ContentSettingSimpleBubbleModel>(delegate, page,
                                                                content_type);

@@ -28,9 +28,12 @@
 #include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/omnibox/omnibox_pedal_implementations.h"
 #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+#include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
 #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/search/omnibox_utils.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
+#include "chrome/browser/ui/side_panel/side_panel_prefs.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
@@ -54,6 +57,7 @@
 #include "components/omnibox/browser/autocomplete_controller_emitter.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_result.h"
 #include "components/omnibox/browser/contextual_search_provider.h"
 #include "components/omnibox/browser/omnibox_client.h"
 #include "components/omnibox/browser/omnibox_event_global_tracker.h"
@@ -78,9 +82,9 @@
 #include "third_party/metrics_proto/omnibox_focus_type.pb.h"
 #include "third_party/omnibox_proto/types.pb.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/base/webui/resource_path.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/views/widget/widget.h"
 
@@ -424,7 +428,7 @@ void WebuiOmniboxHandler::StepSelection(
 }
 
 void WebuiOmniboxHandler::OpenCurrentSelection(
-    WindowOpenDisposition disposition) {
+    ui::mojom::WindowOpenDisposition disposition) {
   page_->OpenCurrentSelection(disposition);
 }
 
@@ -432,13 +436,56 @@ void WebuiOmniboxHandler::SetAimButtonVisible(bool visible) {
   page_->SetAimButtonVisible(visible);
 }
 
-WindowOpenDisposition WebuiOmniboxHandler::ComputeWindowOpenDisposition(
-    uint8_t mouse_button,
-    bool alt_key,
-    bool ctrl_key,
-    bool meta_key,
-    bool shift_key,
-    bool via_keyboard) {
+void WebuiOmniboxHandler::DetachFromOmniboxController() {
+  edit_model_observation_.Reset();
+  autocomplete_controller_observation_.Reset();
+  controller_ = nullptr;
+  web_contents_observer_.ScopedObserve(nullptr);
+  // The snapshots hold matches from the old window's results.
+  autocomplete_result_snapshots_.clear();
+  DetachFromBrowserWindow();
+}
+
+void WebuiOmniboxHandler::AttachToOmniboxController(
+    OmniboxController* omnibox_controller) {
+  CHECK(omnibox_controller);
+  controller_ = omnibox_controller;
+  autocomplete_controller_observation_.Observe(autocomplete_controller());
+  edit_model_observation_.Observe(omnibox_controller->edit_model());
+  AttachToBrowserWindow();
+
+  content::WebContents* active_contents = nullptr;
+  if (auto* browser_window_interface =
+          webui::GetBrowserWindowInterface(web_contents_)) {
+    if (auto* tab_list = TabListInterface::From(browser_window_interface)) {
+      if (auto* active_tab = tab_list->GetActiveTab()) {
+        active_contents = active_tab->GetContents();
+      }
+    }
+  }
+  web_contents_observer_.ScopedObserve(active_contents);
+
+  // Only hidden popups move, and hiding cleared the page's results. The new
+  // window has results only when the move happens while its popup opens, e.g.
+  // from `Show()` after synchronous matches arrived; send them then. The page
+  // keeps its selected line across result updates, so also send the new
+  // window's selection rather than let the page apply the old one to it.
+  if (autocomplete_controller()->result().empty()) {
+    return;
+  }
+  OnStart(autocomplete_controller(), autocomplete_controller()->input());
+  OnResultChanged(autocomplete_controller(), /*default_match_changed=*/false);
+  OnSelectionChanged(OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch),
+                     edit_model()->GetPopupSelection());
+}
+
+ui::mojom::WindowOpenDisposition
+WebuiOmniboxHandler::ComputeWindowOpenDisposition(uint8_t mouse_button,
+                                                  bool alt_key,
+                                                  bool ctrl_key,
+                                                  bool meta_key,
+                                                  bool shift_key,
+                                                  bool via_keyboard) {
   return via_keyboard
              ? searchbox::ComputeOpenDispositionFromModifiersAndLogToUma(
                    shift_key, ctrl_key, alt_key, meta_key)
@@ -476,10 +523,14 @@ void WebuiOmniboxHandler::OverrideIconPaths(
   // Description icons are new; consider moving this to its own hook (e.g.
   // GetDescriptionIconPath()) depending on how this parameter evolves.
   // For now we are keeping this icon override scoped to webui omnibox.
+  // The icon reflects the physical side the contextual tasks panel opens on.
   if (ContextualSearchProvider::HasSidePanelDescription(
           match, autocomplete_controller()->autocomplete_provider_client())) {
     mojom_match->description_icon_path =
-        searchbox_internal::kDockToRightIconResourceName;
+        side_panel_prefs::IsSidePanelRightAligned(
+            *profile_->GetPrefs(), SidePanelEntryId::kContextualTasks)
+            ? searchbox_internal::kDockToLeftIconResourceName
+            : searchbox_internal::kDockToRightIconResourceName;
   }
   SearchboxHandler::OverrideIconPaths(match, mojom_match);
 }
@@ -494,6 +545,11 @@ void WebuiOmniboxHandler::OnFocusChanged(bool focused) {
       }
     }
     edit_model()->OnSetFocus(/*control_down=*/false);
+    // The user focused the WebUI input directly (e.g. clicking into a popup a
+    // draft kept open), so its own selection replaces the one saved on blur.
+    if (auto* popup_view = edit_model()->popup_view()) {
+      popup_view->ClearSavedSelectionForFocusChange();
+    }
   } else {
     edit_model()->OnWillKillFocus();
     // Delay killing focus for full popup until state is properly synced in

@@ -4,6 +4,8 @@
 
 #import "ios/chrome/browser/passwords/bottom_sheet/coordinator/remote_actor_credential_bottom_sheet_mediator.h"
 
+#import <UIKit/UIKit.h>
+
 #import <memory>
 #import <optional>
 #import <utility>
@@ -14,16 +16,28 @@
 #import "base/functional/bind.h"
 #import "base/functional/callback.h"
 #import "base/memory/raw_ptr.h"
+#import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/strings/utf_string_conversions.h"
+#import "base/time/time.h"
+#import "base/timer/timer.h"
 #import "base/types/expected.h"
 #import "components/autofill/core/browser/suggestions/suggestion.h"
 #import "components/autofill/core/browser/suggestions/suggestion_type.h"
 #import "components/autofill/ios/browser/form_suggestion.h"
 #import "components/password_manager/core/browser/password_form.h"
+#import "components/password_manager/core/browser/password_string.h"
 #import "components/password_manager/core/browser/password_ui_utils.h"
+#import "components/password_manager/core/browser/remote_actor/remote_actor_config.h"
+#import "components/password_manager/core/browser/remote_actor/remote_actor_credential_saving_controller.h"
+#import "components/password_manager/core/browser/remote_actor/remote_actor_credential_saving_result.h"
 #import "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_controller.h"
 #import "components/password_manager/core/browser/remote_actor/remote_actor_credential_sharing_result.h"
 #import "components/password_manager/core/browser/remote_actor/remote_actor_utils.h"
+#import "components/password_manager/core/common/remote_actor/remote_actor_credential_sharing_policy.h"
+#import "components/password_manager/core/common/remote_actor/remote_actor_features.h"
+#import "components/password_manager/ios/features.h"
+#import "components/prefs/pref_service.h"
 #import "ios/chrome/browser/favicon/model/favicon_loader.h"
 #import "ios/chrome/browser/passwords/bottom_sheet/ui/remote_actor_credential_bottom_sheet_consumer.h"
 #import "ios/chrome/browser/passwords/model/remote_actor/proto/remote_actor_password_upload_request.pb.h"
@@ -35,7 +49,50 @@
 
 namespace {
 
+using password_manager::RemoteActorCredentialSavingResult;
 using password_manager::RemoteActorCredentialSharingResult;
+
+// Time to wait before finishing the flow in the success confirmation state.
+// Matches the autofill save bottom sheets.
+constexpr base::TimeDelta kConfirmationDismissDelay = base::Seconds(1.5);
+
+// Time to wait before finishing the flow in the success confirmation state when
+// VoiceOver is running. Longer than `kConfirmationDismissDelay` to give
+// VoiceOver enough time to read the announcement.
+constexpr base::TimeDelta kConfirmationDismissDelayIfVoiceOverRunning =
+    base::Seconds(5);
+
+// TODO(crbug.com/577146791): Remove this conversion once saving and sharing
+// result handling are separated (or reported via a flow-level outcome enum).
+//
+// Maps a `RemoteActorCredentialSavingResult` to the corresponding
+// `RemoteActorCredentialSharingResult` reported by
+// `mediator:didFinishWithResult:`.
+RemoteActorCredentialSharingResult ToSharingResult(
+    RemoteActorCredentialSavingResult result) {
+  switch (result) {
+    case RemoteActorCredentialSavingResult::kSuccess:
+      return RemoteActorCredentialSharingResult::kSuccess;
+    case RemoteActorCredentialSavingResult::kUserIdentityOrSyncStateInvalid:
+      return RemoteActorCredentialSharingResult::
+          kUserIdentityOrSyncStateInvalid;
+    case RemoteActorCredentialSavingResult::kNoSyncOrAccountStorage:
+      return RemoteActorCredentialSharingResult::kNoSyncOrAccountStorage;
+    case RemoteActorCredentialSavingResult::kBlockedByPolicy:
+      return RemoteActorCredentialSharingResult::kBlockedByPolicy;
+    case RemoteActorCredentialSavingResult::kSharingServiceUnavailable:
+      return RemoteActorCredentialSharingResult::kSharingServiceUnavailable;
+    case RemoteActorCredentialSavingResult::kSharingFailed:
+      return RemoteActorCredentialSharingResult::kSharingFailed;
+    case RemoteActorCredentialSavingResult::kCancelled:
+      return RemoteActorCredentialSharingResult::kUserCancelledDialog;
+    case RemoteActorCredentialSavingResult::kOtherError:
+    case RemoteActorCredentialSavingResult::kCredentialAlreadyExists:
+      // Mapped to `kOtherError` until saving results are reported separately.
+      return RemoteActorCredentialSharingResult::kOtherError;
+  }
+  NOTREACHED();
+}
 
 }  // namespace
 
@@ -55,12 +112,19 @@ using password_manager::RemoteActorCredentialSharingResult;
   // Client used by the sharing controller for device reauthentication.
   raw_ptr<password_manager::PasswordManagerClient> _passwordManagerClient;
 
-  // C++ bridge implementing the controller's `Delegate` interface.
+  // Pref service used by the saving controller for enterprise policy checks.
+  raw_ptr<const PrefService> _prefService;
+
+  // C++ bridge implementing the sharing controller's `Delegate` interface.
   std::unique_ptr<RemoteActorCredentialSharingDelegateBridge> _delegateBridge;
 
   // Controller coordinating the sharing flow with password stores and backend.
   std::unique_ptr<password_manager::RemoteActorCredentialSharingController>
       _controller;
+
+  // Controller coordinating saving and sharing a provided credential.
+  std::unique_ptr<password_manager::RemoteActorCredentialSavingController>
+      _savingController;
 
   // Pending callback to return the chosen credential or error to the
   // controller.
@@ -77,6 +141,24 @@ using password_manager::RemoteActorCredentialSharingResult;
 
   // Remote actor request forwarded to the sharing controller on start.
   remote_actor::proto::RemoteActorPasswordUploadRequest _request;
+
+  // Whether `_request` provides a credential to save and share directly,
+  // without presenting the bottom sheet.
+  BOOL _hasProvidedCredential;
+
+  // Whether the controller found no saved passwords for the request. The
+  // result is held back until the user leaves the bottom sheet.
+  BOOL _noPasswordsFound;
+
+  // Whether a credential is currently being shared with the remote actor.
+  BOOL _isLoading;
+
+  // Whether the credential is being auto-shared using prior user consent.
+  BOOL _isAutoSharing;
+
+  // Timer delaying the end of a successful flow so the confirmation checkmark
+  // is visible before the bottom sheet is dismissed.
+  base::OneShotTimer _confirmationTimer;
 }
 
 - (instancetype)
@@ -91,6 +173,7 @@ using password_manager::RemoteActorCredentialSharingResult;
                      sharingService
       passwordManagerClient:
           (password_manager::PasswordManagerClient*)passwordManagerClient
+                prefService:(PrefService*)prefService
               faviconLoader:(FaviconLoader*)faviconLoader
                     request:
                         (remote_actor::proto::RemoteActorPasswordUploadRequest)
@@ -103,14 +186,57 @@ using password_manager::RemoteActorCredentialSharingResult;
     _accountPasswordStore = accountPasswordStore;
     _sharingService = sharingService;
     _passwordManagerClient = passwordManagerClient;
+    _prefService = prefService;
     _faviconLoader = faviconLoader;
     _request = std::move(request);
+    _hasProvidedCredential = _request.has_new_credential_options();
   }
   return self;
 }
 
 - (void)start {
   CHECK(!_controller);
+  CHECK(!_savingController);
+
+  password_manager::RemoteActorConfig actorConfig =
+      password_manager::GetRemoteActorConfig(
+          password_manager::RemoteActorType::kGemini);
+  __weak __typeof(self) weakSelf = self;
+
+  if (_hasProvidedCredential) {
+    _savingController = std::make_unique<
+        password_manager::RemoteActorCredentialSavingController>(
+        _identityManager, _syncService, _profilePasswordStore,
+        _accountPasswordStore, _sharingService, _prefService);
+    _savingController->SetActorParameters(actorConfig.actor_type,
+                                          actorConfig.oauth_client_id,
+                                          actorConfig.task_namespace_id);
+
+    const remote_actor::proto::RemoteActorPasswordNewCredentialOptions&
+        newCredentialOptions = _request.new_credential_options();
+    password_manager::RemoteActorCredentialSavingController::
+        NewCredentialParameters params;
+    params.gaia_id = _request.gaia_id();
+    params.domain_or_origin = _request.domain();
+    params.task_id = _request.task_id();
+    params.username = base::UTF8ToUTF16(newCredentialOptions.username());
+    params.password = password_manager::PasswordString(
+        base::UTF8ToUTF16(newCredentialOptions.password()));
+    params.save_to_gpm = true;
+    params.save_to_passbox = password_manager::features::
+        RemoteActorCredentialSharingUploadNewCredentialEnabled();
+
+    _savingController->Start(
+        std::move(params),
+        base::BindOnce(^(RemoteActorCredentialSavingResult result) {
+          [weakSelf handleSharingResult:ToSharingResult(result)];
+        }));
+    // The controller keeps its own copy, so the plaintext password isn't kept
+    // for the rest of the flow.
+    _request.clear_new_credential_options();
+    return;
+  }
+
   _delegateBridge =
       std::make_unique<RemoteActorCredentialSharingDelegateBridge>(self);
   _controller = std::make_unique<
@@ -118,8 +244,15 @@ using password_manager::RemoteActorCredentialSharingResult;
       _identityManager, _syncService, _profilePasswordStore,
       _accountPasswordStore, _sharingService, _passwordManagerClient,
       _delegateBridge.get());
+  _controller->SetActorParameters(actorConfig.actor_type,
+                                  actorConfig.oauth_client_id,
+                                  actorConfig.task_namespace_id);
 
-  __weak __typeof(self) weakSelf = self;
+  if (_request.has_existing_credential_options() &&
+      _request.existing_credential_options().user_has_already_consented()) {
+    _controller->SetUserHasAlreadyConsented(true);
+  }
+
   _controller->Start(
       _request.gaia_id(), _request.domain(), _request.task_id(),
       base::BindOnce(^(RemoteActorCredentialSharingResult result) {
@@ -128,13 +261,24 @@ using password_manager::RemoteActorCredentialSharingResult;
 }
 
 - (void)disconnect {
+  if (_confirmationTimer.IsRunning()) {
+    [self finishWithSuccess];
+  }
+
   if (_credentialSelectedCallback) {
     std::move(_credentialSelectedCallback)
         .Run(base::unexpected(
             RemoteActorCredentialSharingResult::kUserCancelledDialog));
   }
 
-  _controller.reset();
+  if (_savingController) {
+    _savingController->Cancel();
+    _savingController.reset();
+  }
+  if (_controller) {
+    _controller->Cancel();
+    _controller.reset();
+  }
   _delegateBridge.reset();
   _identityManager = nullptr;
   _syncService = nullptr;
@@ -142,12 +286,15 @@ using password_manager::RemoteActorCredentialSharingResult;
   _accountPasswordStore = nullptr;
   _sharingService = nullptr;
   _passwordManagerClient = nullptr;
+  _prefService = nullptr;
   _consumer = nil;
   _delegate = nil;
   _faviconLoader = nullptr;
   _credentials.clear();
   _origin = url::Origin();
   _request.Clear();
+  _isLoading = NO;
+  _isAutoSharing = NO;
 }
 
 #pragma mark - Properties
@@ -179,6 +326,18 @@ using password_manager::RemoteActorCredentialSharingResult;
   [self pushStateToConsumer];
 }
 
+- (void)didStartAutoSharingCredential:
+            (const password_manager::PasswordForm&)credential
+                               origin:(const url::Origin&)origin {
+  _origin = origin;
+  _credentials.clear();
+  _credentials.push_back(
+      std::make_unique<password_manager::PasswordForm>(credential));
+  _isLoading = YES;
+  _isAutoSharing = YES;
+  [self pushStateToConsumer];
+}
+
 #pragma mark - RemoteActorCredentialBottomSheetMutator
 
 - (void)didSelectCredentialAtIndex:(NSInteger)index {
@@ -187,6 +346,7 @@ using password_manager::RemoteActorCredentialSharingResult;
   }
   CHECK_GE(index, 0);
   CHECK_LT(static_cast<size_t>(index), _credentials.size());
+  _isLoading = YES;
   [_consumer setLoading:YES];
   std::move(_credentialSelectedCallback).Run(*_credentials[index]);
 }
@@ -199,9 +359,22 @@ using password_manager::RemoteActorCredentialSharingResult;
             RemoteActorCredentialSharingResult::kUserCancelledDialog));
     return;
   }
-  [self.delegate mediator:self
-      didFinishWithResult:RemoteActorCredentialSharingResult::
-                              kUserCancelledDialog];
+  if (_savingController) {
+    _savingController->Cancel();
+  }
+  if (_controller) {
+    _controller->Cancel();
+  }
+  // Dismissing the sheet while the confirmation is shown is reported as a
+  // cancellation.
+  _confirmationTimer.Stop();
+  // Leaving the no saved passwords sheet reports why the flow couldn't
+  // continue rather than a user cancellation.
+  RemoteActorCredentialSharingResult result =
+      _noPasswordsFound
+          ? RemoteActorCredentialSharingResult::kNoPasswordsFound
+          : RemoteActorCredentialSharingResult::kUserCancelledDialog;
+  [self.delegate mediator:self didFinishWithResult:result];
 }
 
 #pragma mark - Private
@@ -241,12 +414,62 @@ using password_manager::RemoteActorCredentialSharingResult;
   }
   [_consumer setSuggestions:suggestions];
   [self fetchFavicon];
+  if (_isAutoSharing) {
+    [_consumer showAutoSharingState];
+  }
+  if (_isLoading) {
+    [_consumer setLoading:YES];
+  }
 }
 
 // Handles the final sharing `result` from the controller.
 - (void)handleSharingResult:(RemoteActorCredentialSharingResult)result {
+  _isLoading = NO;
+  // Keeps the sheet open so the user learns why the remote actor can't sign
+  // in, until they go back to it. Nothing was shared, so there is no loading
+  // state to end.
+  if (result == RemoteActorCredentialSharingResult::kNoPasswordsFound &&
+      password_manager::features::
+          IsRemoteActorCredentialSharingNoPasswordsUIEnabled()) {
+    _noPasswordsFound = YES;
+    [_consumer showNoSavedPasswords];
+    return;
+  }
+  // The checkmark replaces the spinner, which also ends the loading state.
+  if (result == RemoteActorCredentialSharingResult::kSuccess) {
+    if (_hasProvidedCredential) {
+      // No bottom sheet UI is presented when sharing a provided credential, so
+      // finish immediately without waiting for the confirmation checkmark.
+      [self finishWithSuccess];
+    } else {
+      [self showConfirmation];
+    }
+    return;
+  }
   [_consumer setLoading:NO];
   [self.delegate mediator:self didFinishWithResult:result];
+}
+
+// Shows the success checkmark and finishes the flow once it has been visible
+// long enough.
+- (void)showConfirmation {
+  [_consumer showConfirmationState];
+
+  __weak __typeof(self) weakSelf = self;
+  _confirmationTimer.Start(FROM_HERE,
+                           UIAccessibilityIsVoiceOverRunning()
+                               ? kConfirmationDismissDelayIfVoiceOverRunning
+                               : kConfirmationDismissDelay,
+                           base::BindOnce(^{
+                             [weakSelf finishWithSuccess];
+                           }));
+}
+
+// Notifies the delegate that the credential was shared successfully.
+- (void)finishWithSuccess {
+  _confirmationTimer.Stop();
+  [self.delegate mediator:self
+      didFinishWithResult:RemoteActorCredentialSharingResult::kSuccess];
 }
 
 // Fetches the favicon for `_origin` and forwards the attributes to the

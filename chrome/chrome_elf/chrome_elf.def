@@ -8,7 +8,6 @@ EXPORTS
 
   ; From components/crash/core/app/crash_export_stubs.cc
   CrashForException_ExportThunk
-  DumpHungProcessWithPtype_ExportThunk
   GetCrashpadDatabasePath_ExportThunk
   ClearReportsBetween_ExportThunk
   GetCrashReports_ExportThunk
@@ -17,6 +16,7 @@ EXPORTS
   SetUploadConsent_ExportThunk
   GetUploadConsent_ExportThunk
   GetProductInfo_ExportThunk
+  WriteUserStreamData_ExportThunk
 
   ; From chrome/chrome_elf/crash/crash_helper.cc
   SetMetricsClientId

@@ -9,7 +9,6 @@
 <translation id="1013952917065545813">आप यहां से, हाल ही में बंद किए गए टैब दोबारा खोल सकते हैं</translation>
 <translation id="1016495303386450659">आइटम अपडेट किया गया</translation>
 <translation id="1018804590490383958">कार्ड को स्कैन करें और उसकी जानकारी ऑटोमैटिक तरीके से भरें</translation>
-<translation id="1019990162050689579">Gemini Apps में की गई गतिविधि</translation>
 <translation id="102471647093736603">पता बार को दूसरी जगह ले जाने के लिए, उसे दबाकर रखें</translation>
 <translation id="102645702181682900">टास्क शुरू हुआ</translation>
 <translation id="102916930470544692">पासकी</translation>
@@ -40,6 +39,7 @@
 <translation id="1085677983426914530"><ph name="FILENAME" /> को खोला नहीं जा सका</translation>
 <translation id="1086486568852410168">Google Lens की मदद से खोजें</translation>
 <translation id="1095093219235104018">Gemini की मदद से जानकारी खोजें और भरें</translation>
+<translation id="1096245844813536669">आपके बोलना बंद करने पर, यह सुविधा आपकी सर्च क्वेरी को अपने-आप सबमिट कर देती है</translation>
 <translation id="1096992026380844478">आपके पिछले बैकअप के आधार पर, सिंक करने की आपकी सेटिंग पहले जैसी कर दी जाएंगी. <ph name="BEGIN_LINK" />देखें कि क्या सिंक किया जा सकता है<ph name="END_LINK" /></translation>
 <translation id="1103523840287552314"><ph name="LANGUAGE" /> का हमेशा अनुवाद करें</translation>
 <translation id="1110772719190051587">फ़ेस आईडी की मदद से अनलॉक करें</translation>
@@ -50,6 +50,7 @@
 <translation id="1122068467107743258">वर्क प्रोफ़ाइल</translation>
 <translation id="1126696498560056882">इस डिवाइस पर खाते मैनेज करें</translation>
 <translation id="1126809382673880764">इस मोड में आपको नुकसान पहुंचाने वाली वेबसाइटों, डाउनलोड, और एक्सटेंशन से सुरक्षा नहीं मिलती. Gmail और Search जैसी दूसरी Google की सेवाओं में, आपको अब भी सुरक्षित ब्राउज़िंग की सुरक्षा मिल सकती है.</translation>
+<translation id="112943553659469376">"<ph name="PROMPT" />"</translation>
 <translation id="1133418583142946603">मौजूदा टैब जोड़ें</translation>
 <translation id="1136104150802877429">प्रॉडक्ट की समीक्षाएं दिखाता है</translation>
 <translation id="1142371195993008685"><ph name="FEATURE_NAME" /> के लिए सूचनाएं पाने की सुविधा बंद करें</translation>
@@ -360,6 +361,7 @@
 <translation id="2015722694326466240">पासवर्ड देखने के लिए, आपको सबसे पहले अपने डिवाइस पर एक पासवर्ड सेट करना होगा.</translation>
 <translation id="201759455285471444">टैब ग्रुप को बड़ा करें.</translation>
 <translation id="2022431790688770637">Gemini के सुझावों को मैनेज करें</translation>
+<translation id="2023265063803387188">Gemini, गुप्त मोड में उपलब्ध नहीं है</translation>
 <translation id="2031515492007104071">लेवल अप</translation>
 <translation id="2044394949148788042">टैब ग्रिड खोलें</translation>
 <translation id="2044681667265133332"><ph name="USER_EMAIL" /> खाते को <ph name="HOSTED_DOMAIN" /> मैनेज करता है. यह कुछ जानकारी देख सकता है. <ph name="BEGIN_LINK" />ज़्यादा जानें<ph name="END_LINK" /></translation>
@@ -392,7 +394,6 @@
 <translation id="2139867232736819575">आपका कॉपी किया गया टेक्स्ट</translation>
 <translation id="2140913838150159519">टैब पिन करना</translation>
 <translation id="2147127444698817042">यह सुविधा सिर्फ़ iPhone पर उपलब्ध है</translation>
-<translation id="2148326276832455306">Google के एआई को और बेहतर बनाने के लिए, चैट की समीक्षा की जाती है और उनका इस्तेमाल किया जाता है. आपके पास <ph name="BEGIN_LINK" />अपनी गतिविधि का डेटा मैनेज करने<ph name="END_LINK" /> का विकल्प होता है. इसमें आपकी जगह की जानकारी भी शामिल है. <ph name="BEGIN_LINK" />आपको मिलने वाले विकल्पों के बारे में ज़्यादा जानें<ph name="END_LINK" />.</translation>
 <translation id="2148799636999124959">सेव किए गए पासवर्ड की मदद से, साइटों और ऐप्लिकेशन में तेज़ी से साइन इन करें.</translation>
 <translation id="2149968176347646218">कनेक्शन सुरक्षित नहीं है</translation>
 <translation id="2149973817440762519">बुकमार्क में बदलाव करें</translation>
@@ -458,7 +459,6 @@
 <translation id="2327445548174191329"><ph name="DEVICE_NAME" /> से मिला</translation>
 <translation id="2330607597130465898">कोई सुरक्षा नहीं</translation>
 <translation id="233375395665273385">मिटाएं और साइन आउट करें</translation>
-<translation id="2340966584724330791">Google, Gemini के साथ की गई आपकी चैट और इसके साथ शेयर किया गया कॉन्टेंट इकट्ठा करता है. जैसे, फ़ाइलें, वीडियो, शेयर की गई स्क्रीन, और फ़ोटो. यह आपके सुझाव/राय/शिकायत, Gemini का इस्तेमाल करके देखी गई वेबसाइटों की जानकारी, प्रॉडक्ट के इस्तेमाल से जुड़ी जानकारी, और जगह की जानकारी भी इकट्ठा करता है. इसमें डिवाइस की जगह की अनुमानित जानकारी, आईपी पता या आपके Google खाते में मौजूद घर या ऑफ़िस का पता शामिल है.</translation>
 <translation id="2350463587705616331">बैकग्राउंड का सेपिया रंग</translation>
 <translation id="2351097562818989364">आपकी अनुवाद सेटिंग रीसेट कर दी गई हैं.</translation>
 <translation id="2353784052777482798">{COUNT,plural, =1{अपने Google खाते, {EMAIL} में {DOMAIN_ONE} का पासवर्ड सेव किया जा सकता है.}=2{अपने Google खाते, {EMAIL} में {DOMAIN_ONE} और {DOMAIN_TWO} के पासवर्ड सेव किए जा सकते हैं.}=3{अपने Google खाते, {EMAIL} में {DOMAIN_ONE}, {DOMAIN_TWO}, और अन्य {OTHER_DOMAINS_COUNT} के पासवर्ड सेव किए जा सकते हैं.}one{अपने Google खाते, {EMAIL} में {DOMAIN_ONE}, {DOMAIN_TWO}, और अन्य {OTHER_DOMAINS_COUNT} के पासवर्ड सेव किए जा सकते हैं.}other{अपने Google खाते, {EMAIL} में {DOMAIN_ONE}, {DOMAIN_TWO}, और अन्य {OTHER_DOMAINS_COUNT} के पासवर्ड सेव किए जा सकते हैं.}}</translation>
@@ -508,6 +508,7 @@
 <translation id="2496180316473517155">ब्राउज़िंग इतिहास</translation>
 <translation id="2496626742194544812">पहले टैब पर जाएं</translation>
 <translation id="2499505845365628575">आपको अपना पूरा ब्राउज़िंग इतिहास, <ph name="HISTORY_BUTTON_ACCESSIBILITY_LABEL" /> से मिल सकता है.</translation>
+<translation id="2499948218922929716">सुरक्षा से जुड़े अपडेट, कस्टम थीम वगैरह के बारे में सूचनाएं पाएं.</translation>
 <translation id="251033673027346551"><ph name="BEGIN_LINK" />डेटा और निजता से जुड़ी प्राथमिकताएं<ph name="END_LINK" /> मैनेज करने के लिए, Google Wallet पर जाएं.</translation>
 <translation id="2511117522375201202">आपके <ph name="NUMBER_OF_PASSWORDS" /> पासवर्ड या तो हैक हुए हैं या चोरी हुए हैं. इनसे आपकी सुरक्षा को खतरा हो सकता है.</translation>
 <translation id="2512709994717613803">लेवल <ph name="LEVEL_NUMBER" /></translation>
@@ -518,6 +519,7 @@
 <translation id="2524699375503213836">Safari से अपना डेटा इंपोर्ट करें</translation>
 <translation id="2526166285241366046">पासवर्ड सेव करना</translation>
 <translation id="2529021024822217800">सभी खोलें</translation>
+<translation id="2536421147135705892">क्या आपको जगह/जियोलोकेशन की अनुमति देनी है?</translation>
 <translation id="2536991091671391962">सेव किए गए पासवर्ड को किसी भी डिवाइस पर इस्तेमाल किया जा सकता है. <ph name="EMAIL" /> के लिए ये पासवर्ड, Google Password Manager में सेव किए गए हैं.</translation>
 <translation id="2538103551183528357">पासवर्ड छिपाया गया</translation>
 <translation id="2538705697765638552">अपनी जानकारी सेव करें और Google के सभी प्रॉडक्ट पर, फ़ॉर्म भरने जैसे काम तेज़ी से करें. <ph name="USER_EMAIL" /> के लिए, Google Wallet में अपनी जानकारी मैनेज की जा सकती है.</translation>
@@ -647,6 +649,7 @@
 <translation id="2941680850471407949">सोर्स देखें</translation>
 <translation id="2952278131021475699">Lens कैमरे की मदद से खोजने की सुविधा</translation>
 <translation id="2953821385349876107">कोई दूसरा Google खाता चुनें</translation>
+<translation id="2957817184363338604">आपकी चैट, Gemini में की गई गतिविधियों के इतिहास में सेव हो जाएंगी. गतिविधियों के इतिहास में ये चीज़ें शामिल होती हैं: आपका ऑडियो, Gemini के साथ की गई Live बातचीत के वीडियो, और स्क्रीन शेयर करके दिखाया गया कॉन्टेंट. साथ ही, इसमें Gemini के साथ शेयर किया गया कॉन्टेंट (जैसे, प्रॉम्प्ट, <ph name="BEGIN_LINK" />अटैचमेंट<ph name="END_LINK" />, और <ph name="BEGIN_LINK" />स्क्रीन<ph name="END_LINK" />), Gemini के जवाब, टास्क और टूल कॉल, सुझाव/राय या शिकायत, Gemini की मदद से देखी गई वेबसाइटों की जानकारी, और प्रॉडक्ट के इस्तेमाल से जुड़ा डेटा शामिल होता है. इसके अलावा, इसमें आपके डिवाइस की जगह की अनुमानित जानकारी, आईपी पता, और आपके Google खाते में मौजूद घर या ऑफ़िस का पता भी शामिल होता है. इसमें, Gemini से कनेक्ट किए गए ऐप्लिकेशन का डेटा भी शामिल हो सकता है.</translation>
 <translation id="2962516096219646456">ऑटोमैटिक भरने की सुविधा से जुड़ा पूरा डेटा देखें</translation>
 <translation id="2965594942405840553">मिटाने के बाद इस ऑटोमेशन को वापस नहीं पाया जा सकता</translation>
 <translation id="2969979262385602596">साइन इन नहीं हो पाया. बाद में फिर से कोशिश करें.</translation>
@@ -671,6 +674,7 @@
 <translation id="3038136505713492417">इस डिवाइस पर पासकी का इस्तेमाल करने के लिए, अपनी पहचान की पुष्टि करें</translation>
 <translation id="3039671569659952257">फ़ोल्डर हटाएं</translation>
 <translation id="3041835740069544003">अब Chrome, ऑनलाइन फ़ॉर्म अपने-आप भरने की बेहतर सुविधा का इस्तेमाल करके, ज़्यादा फ़ॉर्म का पता लगा सकता है और उन्हें अपने-आप भर सकता है. इसके लिए, पेज पर मौजूद जानकारी और यूआरएल को क्लाउड में एक प्राइवेट स्पेस में प्रोसेस किया जा सकता है. इसे सेटिंग में जाकर मैनेज करें.</translation>
+<translation id="3042118633250374317">Google आपकी गतिविधियों के इतिहास का इस्तेमाल अपनी सेवाएं देने, Google, इसके उपयोगकर्ताओं, और अन्य लोगों को सुरक्षित रखने के लिए करता है. साथ ही, वह समीक्षा करने वाले लोगों की मदद से, अपनी सेवाओं को डेवलप करने और उन्हें बेहतर बनाने के लिए भी इस इतिहास का इस्तेमाल करता है. आपको जिस जानकारी की समीक्षा नहीं करवानी है या जिसे इस्तेमाल करने की अनुमति नहीं देनी है उसे शामिल न करें.</translation>
 <translation id="3050988301648974170">पासवर्ड जांचने की सुविधा खोलें</translation>
 <translation id="3053332585453689122">आपने जिन यूआरएल को विज़िट किया है और उस पेज के कॉन्टेंट का छोटा सा नमूना, डाउनलोड, एक्सटेंशन की गतिविधि, और सिस्टम की जानकारी 'Google सुरक्षित ब्राउज़िंग' को भेजती है. इससे यह जांच की जाती है कि ये सभी चीज़ें नुकसान पहुंचाने वाली हैं या नहीं.</translation>
 <translation id="3055102495753300780">जानकारी का स्टोरेज</translation>
@@ -742,7 +746,6 @@
 <translation id="3265736395246760288">सिंक किए गए किसी भी डिवाइस में तेज़ी से साइन इन करें.</translation>
 <translation id="3268166994745151153">इसका मतलब है कि आपकी मौजूदा प्रोग्रेस मिट जाएगी</translation>
 <translation id="3272527697863656322">अभी नहीं</translation>
-<translation id="3272955648592358996">आपके डेटा का इस्तेमाल, Google के एआई को और बेहतर बनाने के लिए किया जाता है</translation>
 <translation id="3273510436356991673">होम स्क्रीन को अपनी पसंद के मुताबिक बनाएं</translation>
 <translation id="327455571215090823">ऑटोमैटिक तरीके से भरने की सुविधा के लिए बेहतर सुझाव, निजता के साथ</translation>
 <translation id="3277021493514034324">साइट का पता कॉपी किया गया</translation>
@@ -852,6 +855,7 @@
 <translation id="3641456520301071208">साइटें आपकी जगह की जानकारी मांग सकती हैं</translation>
 <translation id="3642060527569456384">आपके सभी डिवाइसों पर, टैब ग्रुप अपने-आप सेव और अपडेट हो जाते हैं.</translation>
 <translation id="3643338347976071250">{count,plural, =1{{count} पासवर्ड को सिर्फ़ इस डिवाइस में सेव किया जाता है. अपने अन्य डिवाइसों पर इसका इस्तेमाल करने के लिए, इसे अपने Google खाते {email} में सेव करें.}one{{count} पासवर्ड को सिर्फ़ इस डिवाइस में सेव किया जाता है. अपने अन्य डिवाइसों पर इस्तेमाल करने के लिए, उसे अपने Google खाते {email} में सेव करें.}other{{count} पासवर्ड सिर्फ़ इस डिवाइस में सेव किए जाते हैं. अपने अन्य डिवाइसों पर इस्तेमाल करने के लिए, उन्हें अपने Google खाते {email} में सेव करें.}}</translation>
+<translation id="3657176844107584515"><ph name="EMAIL" />, Google की सेवा के लिए पैसे चुकाकर ली गई सदस्यता.</translation>
 <translation id="3659297405161482746">पेमेंट का कोई तरीका मौजूद नहीं है</translation>
 <translation id="3662966164093827811">{count,plural, =1{1 चुना गया}one{# चुना गया}other{# चुने गए}}</translation>
 <translation id="3668035568083954765">अपनी निजता की सुरक्षा करें और सुरक्षित रहें</translation>
@@ -919,7 +923,6 @@
 <translation id="3888863481921783344">इसका इस्तेमाल, आपको इवेंट में बुलाए गए संभावित लोगों की जानकारी को दिखाने के लिए किया जाएगा.</translation>
 <translation id="3891414008432200754">कीमत</translation>
 <translation id="3892144330757387737">आपको अपनी गतिविधि का इतिहास यहां मिलेगा</translation>
-<translation id="3892695492576181257">यह सेटिंग चालू होने पर, Gemini Apps में की गई गतिविधि का डेटा 18 महीनों तक सेव रहेगा. हालांकि, इस अवधि को बदलकर 3 या 36 महीने किया जा सकता है. Google आपकी गतिविधि के डेटा का इस्तेमाल, अपनी सेवाओं को तैयार करने और उन्हें बेहतर बनाने के लिए करता है. इनमें Gemini मॉडल भी शामिल हैं. इस डेटा का इस्तेमाल, Google, इसके उपयोगकर्ताओं, और अन्य लोगों को सुरक्षित रखने के लिए भी किया जाता है. इसके लिए, समीक्षा करने वाले लोगों की मदद ली जाती है. सेवा देने वाले लोग या कंपनियां जिस डेटा की समीक्षा करती हैं उसे आपके खाते से अलग कर दिया जाता है और तीन सालों तक सेव रखा जाता है.</translation>
 <translation id="3893858854379998374">अपने खाते में बुकमार्क सेव करने के लिए, इस्तेमाल न किए जा रहे बुकमार्क मिटाएं</translation>
 <translation id="3897092660631435901">मेन्यू</translation>
 <translation id="3904270275864974753">कैरसेल में बदलाव करें</translation>
@@ -949,12 +952,14 @@
 <translation id="3955740319737378355">हो गया</translation>
 <translation id="3955822496205734389">आपके पासवर्ड कमज़ोर हैं.</translation>
 <translation id="3957016963627617921">Chrome में Gemini की मदद से, ढेरों काम करें</translation>
+<translation id="3957737662589242353"><ph name="NAME" />, <ph name="EMAIL" />, Google की सेवा के लिए पैसे चुकाकर ली गई सदस्यता.</translation>
 <translation id="3958312024468322930">इसे खींचकर होम स्क्रीन पर सबसे नीचे मौजूद डॉक में छोड़ें</translation>
 <translation id="3962326069546168954">सेव करें</translation>
 <translation id="3967327056943561740">बुकमार्क</translation>
 <translation id="3967822245660637423">डाउनलोड पूरा हुआ</translation>
 <translation id="3973560090698854095">इससे आपके Google खाते <ph name="USER_EMAIL" /> में सेव किए गए पते मिट जाएंगे.</translation>
 <translation id="398604237578616937"><ph name="USER_EMAIL" /> के तौर पर साइन इन किया गया. खाता मेन्यू खोलें.</translation>
+<translation id="3986082989454912832">जवाब दें</translation>
 <translation id="3986739045730058129">टैब पर जाएं</translation>
 <translation id="3992684624889376114">इस पेज के बारे में</translation>
 <translation id="3993594519743675442">रिमाइंडर सेट करने का विकल्प छिपाएं</translation>
@@ -1107,7 +1112,6 @@
 <translation id="4470766488397113689">आपको किस विषय पर काम करना है?</translation>
 <translation id="4471472356135655769">पासवर्ड एक्सपोर्ट नहीं किए जा सके</translation>
 <translation id="4472575034687746823">शुरू करें</translation>
-<translation id="4473565697543262065">ऐसा करने पर, इस डिवाइस और आपके Google खाते <ph name="USER_EMAIL" /> में सेव की गई जानकारी में से चुनी गई जानकारी मिट जाएगी</translation>
 <translation id="4473608001744970767">'कीमत ट्रैक करें' विकल्प को छिपाएं</translation>
 <translation id="4474142134969976028">कोई मिलता-जुलता नतीजा नहीं मिला</translation>
 <translation id="4474494258097106883">आपके iPhone के लिए बनाया गया</translation>
@@ -1210,6 +1214,7 @@
 <translation id="479628432297359449">क्या डाउनलोड रोकना है?</translation>
 <translation id="4796496140132859135">टैब ग्रुप. छोटा किया गया.</translation>
 <translation id="4800912004582762296">क्लिक किया जा रहा है</translation>
+<translation id="4800930308997591052"><ph name="EMAIL" /> पर स्विच करें, ताकि आप अपने डिवाइसों के बीच आसानी से टैब शेयर कर सकें. साथ ही, अपने Google खाते से पासवर्ड, बुकमार्क वगैरह ऐक्सेस कर सकें.</translation>
 <translation id="4802185666270672526">'डेस्कटॉप साइट का अनुरोध करें' विकल्प को छिपाएं</translation>
 <translation id="4803185665210547709">आपका संगठन मैनेज करता है.
 <ph name="BEGIN_LINK" />ज़्यादा जानें<ph name="END_LINK" /></translation>
@@ -1218,6 +1223,7 @@
 <translation id="4808744395915275922">अपडेट</translation>
 <translation id="4813345808229079766">कनेक्शन</translation>
 <translation id="4821595350501541683">टैब बंद कर दिए गए थे और ब्राउज़िंग डेटा मिटा दिया गया था</translation>
+<translation id="4821645169621230110">गतिविधियों के इतिहास का इस्तेमाल कैसे किया जाता है</translation>
 <translation id="4823322556950229674">पता बार और 'वापस जाएं' बटन को सबसे नीचे ले जाने के लिए, उन्हें दबाकर रखें</translation>
 <translation id="4824480232751123840">आयतन</translation>
 <translation id="4824497107140370669">{count,plural, =0{{domain}}=1{{domain} और 1 अन्य}one{{domain} और {count} अन्य}other{{domain} और {count} अन्य}}</translation>
@@ -1245,6 +1251,7 @@
 <translation id="4877597489778380935">मुझे बाद में याद दिलाएं</translation>
 <translation id="4881695831933465202">खोलें</translation>
 <translation id="4883766694719903356">गुप्त टैब का ग्रिड</translation>
+<translation id="4884205780547482830">आपके डेटा से, जनरेटिव एआई को ट्रेन करने में मदद मिलती है</translation>
 <translation id="4884937942297374058">बेहतर सुरक्षा मोड बंद है</translation>
 <translation id="4887391901725877182">सबटाइटल</translation>
 <translation id="488785315393301722">विवरण दिखाएं</translation>
@@ -1331,6 +1338,7 @@
 <translation id="5128788795241319992">नए मेन्यू के बारे में जानें</translation>
 <translation id="5132942445612118989">सभी डिवाइस पर अपने पासवर्ड, इतिहास और दूसरी कई चीज़ें सिंक करें</translation>
 <translation id="5137568953923142260">एक बार अनुमति दें</translation>
+<translation id="5139344197062265975">Gemini से बोलकर बातचीत करने के लिए, माइक्रोफ़ोन का इस्तेमाल करें. Gemini से बोलकर बातचीत करने पर, ऑडियो को Gemini में की गई गतिविधियों के इतिहास में सेव किया जाता है. ऐसा तब होता है, जब यह सेटिंग चालू हो. आपके डेटा का इस्तेमाल, जनरेटिव एआई मॉडल को और बेहतर बनाने के लिए नहीं किया जाता है</translation>
 <translation id="5141363746588976328">'आपके टैब पर कीमत में गिरावट' कार्ड को छिपाएं</translation>
 <translation id="514154868070499296">फ़ॉन्ट: <ph name="FONT" /></translation>
 <translation id="5145331760738811130">टैब बदलने की सुविधा को बंद करें</translation>
@@ -1428,9 +1436,7 @@
 <translation id="5443636120437209490">बेहतर ब्राउज़िंग करने के लिए इसे डिफ़ॉल्ट ब्राउज़र के तौर पर सेट करें</translation>
 <translation id="5444892875087332195">बुकमार्क</translation>
 <translation id="5447973833955560753">रिकवरी पासवर्ड</translation>
-<translation id="5448623529214315261">फ़ोटो सेव की गई <ph name="INDEX" /></translation>
 <translation id="5452354193031718372">मज़बूत पासवर्ड इस्तेमाल करें:</translation>
-<translation id="5453088693079603292">किस गतिविधि का डेटा इकट्ठा किया जाता है</translation>
 <translation id="5454211924362324495">आपका पासवर्ड अन्य लोग इस्तेमाल न कर पाएं, इसके लिए <ph name="BEGIN_LINK" /><ph name="WEBSITE" /> पर जाकर अपना पासवर्ड बदलें<ph name="END_LINK" /></translation>
 <translation id="5457082343331641453">अपनी खोज में शामिल करें</translation>
 <translation id="5457226814769348910">ऑफ़लाइन वर्शन खोलें</translation>
@@ -1544,7 +1550,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="5801568494490449797">प्राथमिकताएं</translation>
 <translation id="5803566855766646066">क्या आप वाकई इस नए कार्ड को खारिज करना चाहते हैं?</translation>
 <translation id="5804241973901381774">अनुमतियां</translation>
-<translation id="58081802114142635">आपकी गतिविधि के डेटा से, Google के एआई को बेहतर बनाने में मदद मिलती है</translation>
 <translation id="5817176759448082654">पासवर्ड जांचने की सुविधा</translation>
 <translation id="5818161931099046557">Google खाते में अपने घर और ऑफ़िस के पते में बदलाव करें</translation>
 <translation id="5819208479324046259"><ph name="MANAGER" /> मैनेज करता है. <ph name="BEGIN_LINK" />ज़्यादा जानें<ph name="END_LINK" /></translation>
@@ -1593,7 +1598,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="5971459446352190251">क्यूआर कोड की मदद से सर्च करने की सुविधा</translation>
 <translation id="5971872012779224351">{count,plural, =1{1 बुकमार्क मिटाया गया}one{{count} बुकमार्क मिटाया गया}other{{count} बुकमार्क मिटाए गए}}</translation>
 <translation id="5972844218283131174">सभी टैब से चुने हुए का निशान हटाएं</translation>
-<translation id="597482816780655631">Gemini एक एआई है और इससे गलतियां हो सकती हैं. जैसे, यह लोगों के बारे में गलत जानकारी दे सकता है. ऐसा हो सकता है कि कोई कॉन्टेंट हर किसी के लिए सही न हो. Google के एआई को और बेहतर बनाने के लिए, चैट की समीक्षा की जाती है और उनका इस्तेमाल किया जाता है. <ph name="BEGIN_LINK" />अपने लिए मौजूद विकल्पों के बारे में जानें<ph name="END_LINK" />. हमारी <ph name="BEGIN_LINK" />शर्तें<ph name="END_LINK" /> और <ph name="BEGIN_LINK" />निजता नोटिस<ph name="END_LINK" /> में बताए गए नियम लागू होते हैं.</translation>
 <translation id="5976160379964388480">अन्य</translation>
 <translation id="5977976211062815271">इस डिवाइस पर</translation>
 <translation id="5986043348928676121">आगे बढ़ें</translation>
@@ -1604,6 +1608,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6000893618966378846">"ब्राउज़िंग डेटा मिटाएं" टास्क पूरा हुआ!</translation>
 <translation id="6004988584831654445">आपने सभी टास्क पूरे कर लिए हैं! नए टास्क आने पर सूचना पाएं.</translation>
 <translation id="6006672969046233841">नया टैब</translation>
+<translation id="6006758170939001741">हमारी <ph name="BEGIN_LINK" />शर्तें<ph name="END_LINK" />, <ph name="BEGIN_LINK" />दक्षिण कोरिया के लिए जगह की जानकारी के बारे में सेवा की शर्तें<ph name="END_LINK" />, और <ph name="BEGIN_LINK" />निजता नोटिस<ph name="END_LINK" /> में बताए गए नियम लागू होते हैं. जनरेटिव एआई मॉडल को ट्रेन करने के लिए, चैट की समीक्षा की जाती है और उनका इस्तेमाल किया जाता है. Gemini एक एआई है और इससे गलतियां हो सकती हैं. जैसे, यह लोगों के बारे में गलत जानकारी दे सकता है. ऐसा हो सकता है कि कुछ कॉन्टेंट हर किसी के लिए सही न हो. आपके पास <ph name="BEGIN_LINK" />अपनी गतिविधियों के इतिहास को मैनेज करने<ph name="END_LINK" /> का विकल्प है. इसमें <ph name="BEGIN_LINK" />आपकी जगह की जानकारी<ph name="END_LINK" /> भी शामिल है. <ph name="BEGIN_LINK" />अपने विकल्पों के बारे में ज़्यादा जानें<ph name="END_LINK" /></translation>
 <translation id="6011308810877101166">खोज से जुड़े सुझावों को बेहतर बनाएं</translation>
 <translation id="6012140227487808125">एन्क्रिप्ट हो रहा है...</translation>
 <translation id="6014801569448771146">अपना पासवर्ड जांचें</translation>
@@ -1611,7 +1616,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6027945736510816438">क्या आपका मतलब <ph name="WEBSITE" /> से है?</translation>
 <translation id="6032845897905314562">नई सुविधा</translation>
 <translation id="6038823991892265570">Google खाते का स्टोरेज मैनेज करें</translation>
-<translation id="6039429417015973673"><ph name="TITLE" />, <ph name="PUBLISHER_INFORMATION" />, <ph name="PUBLICATION_DATE" /></translation>
 <translation id="6040143037577758943">बंद करें</translation>
 <translation id="6042308850641462728">और ज़्यादा</translation>
 <translation id="6045460247888249350">टाइटल जोड़ें</translation>
@@ -1700,7 +1704,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="628251768213143684">अपने Google खाते में सेव की गई जानकारी को किसी भी समय मैनेज किया जा सकता है</translation>
 <translation id="6284652193729350524"><ph name="LANGUAGE" /> में अनुवाद करें</translation>
 <translation id="6293101329759844770">Safe Browsing चालू करने के लिए, <ph name="BEGIN_LINK" />Google की सेवाएं<ph name="END_LINK" /> खोलें और Safe Browsing पर टैप करें.</translation>
-<translation id="6295140892595702619">Gemini से बोलकर बातचीत करने के लिए, माइक्रोफ़ोन का इस्तेमाल करें. Gemini से बोलकर बातचीत करने पर, ऑडियो को Gemini Apps में की गई गतिविधि के डेटा में सेव किया जाता है (अगर यह सेटिंग चालू है). आपके डेटा का इस्तेमाल, जनरेटिव एआई मॉडल में सुधार करने के लिए नहीं किया जाता है</translation>
 <translation id="6295751040240588413">कार्ड का कोई दूसरा नाम अमान्य है</translation>
 <translation id="629730747756840877">खाता</translation>
 <translation id="6301104306974789820">प्रॉडक्ट की कीमत ट्रैक करने से जुड़ी सूचनाएं पाएं</translation>
@@ -1820,7 +1823,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6609890790934458793"><ph name="WEBSITE" />, <ph name="SECOND_WEBSITE" />, और <ph name="THIRD_WEBSITE" /> के पासवर्ड मिटा दिए जाएंगे. हालांकि, आपके खाते नहीं मिटाए जाएंगे.</translation>
 <translation id="661266467055912436">वेब पर आपकी और सभी उपयोगकर्ताओं की सुरक्षा को बेहतर बनाती है.</translation>
 <translation id="6612912757320004438">टैब की सूचनाएं पाने की अनुमति दें…</translation>
-<translation id="6613372200395638275">आपको आपकी दिलचस्पी के हिसाब से मदद मिले, इसके लिए Gemini आपका कुछ डेटा (जैसे, चैट का कुछ हिस्सा, जगह की जानकारी, और काम की अन्य जानकारी) Google की अन्य सेवाओं के साथ शेयर करता है. जैसे, Maps और फ़्लाइट. ये सेवाएं, अपनी सुविधाओं को बेहतर बनाने के लिए इस डेटा का इस्तेमाल कर सकती हैं. भले ही, आप बाद में Gemini Apps में की गई गतिविधि का डेटा मिटा दें. इस बारे में ज़्यादा जानने के लिए, <ph name="BEGIN_LINK" />Gemini Apps निजता हब<ph name="END_LINK" /> पर जाएं.</translation>
 <translation id="6617761071025228250">टेक्स्ट मिटाएं</translation>
 <translation id="6619015782482868078">ऐक्वा रंग वाली थीम</translation>
 <translation id="6620279676667515405">अभी नहीं</translation>
@@ -1845,6 +1847,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6670729408462528018">गैलरी</translation>
 <translation id="6671294218820966278">'पढ़ा गया' के तौर पर मार्क करें</translation>
 <translation id="6672697278890207089">अपना पासफ़्रेज दर्ज करें</translation>
+<translation id="6673666785752667010">एआई मोड बंद करें</translation>
 <translation id="6674917187596384849">आपके पास एक से दूसरे खाते पर आसानी से स्विच करने का विकल्प है</translation>
 <translation id="6676349090816247042">साइन इन के विकल्प.</translation>
 <translation id="667999046851023355">दस्तावेज़</translation>
@@ -1852,6 +1855,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6682680306647339111">रिमाइंडर हटाया गया</translation>
 <translation id="6683022854667115063">हेडफ़ोन</translation>
 <translation id="6684262542644248484">वेबसाइट में साइन इन करें</translation>
+<translation id="668475086425500258">साइट की सेटिंग</translation>
 <translation id="6685259053455152195">सेटिंग में तेज़ी से बदलाव करने और पता बार से सुविधाएं इस्तेमाल करने के लिए शॉर्टकट.</translation>
 <translation id="6689342293888598653">बैकग्राउंड का सफ़ेद रंग</translation>
 <translation id="6689685206615181381">सिर्फ़ गुप्त मोड उपलब्ध है</translation>
@@ -1867,7 +1871,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="672735642903863329">अपने सभी डिवाइसों पर बुकमार्क, पासवर्ड वगैरह का ऐक्सेस पाएं.</translation>
 <translation id="6729493062119577923">शेयर किए गए टैब ग्रुप की गतिविधि</translation>
 <translation id="6732087373923685049">कैमरा</translation>
-<translation id="6736243959894955139">पता</translation>
 <translation id="6746338529702829275">अपने खाते का डेटा देखें</translation>
 <translation id="6749473226660745022">फ़ोटो</translation>
 <translation id="6750456911389438250">{count,plural, =1{इतिहास में मौजूद {count} आइटम इंपोर्ट किया गया}one{इतिहास में मौजूद {count} आइटम इंपोर्ट किया गया}other{इतिहास में मौजूद {count} आइटम इंपोर्ट किए गए}}</translation>
@@ -1896,6 +1899,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6830728435402077660">सुरक्षित नहीं है</translation>
 <translation id="6831043979455480757">अनुवाद करें</translation>
 <translation id="6842136130964845393">यह पक्का करने के लिए कि आप हमेशा अपने सेव किए गए पासवर्ड ऐक्सेस सकें, अपनी पहचान की पुष्टि करें</translation>
+<translation id="6843744036364481304">चैट का कौनसा इतिहास सेव किया जाता है</translation>
 <translation id="6844773122575789617">एआई मोड चालू करें</translation>
 <translation id="6851516051005285358">डेस्कटॉप साइट का अनुरोध करें</translation>
 <translation id="6857446173140146664">बैकग्राउंड मिटाएं</translation>
@@ -1951,7 +1955,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="6979737339423435258">पूरा</translation>
 <translation id="6980507581230208647">गुलाब के रंग वाली थीम</translation>
 <translation id="6983306615164277634">जगह बदलने के लिए, पता बार को दबाकर रखें.</translation>
-<translation id="6987201788018524855">उन मददगार सुविधाओं के बारे में जानें जो आपने अब तक इस्तेमाल नहीं की हैं</translation>
 <translation id="6989636517316575338">किसी भी पेज के बारे में सवाल पूछें</translation>
 <translation id="6990519590575500580">Facetime</translation>
 <translation id="6998236305642926573">सभी टास्क</translation>
@@ -1980,7 +1983,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="7091023926159231962">{count,plural, =1{{count} पासवर्ड इंपोर्ट नहीं किया जा सका}one{{count} पासवर्ड इंपोर्ट नहीं किया जा सका}other{{count} पासवर्ड इंपोर्ट नहीं किए जा सके}}</translation>
 <translation id="7095110968493193530"><ph name="EMAIL" /> का पासवर्ड Google Password Manager में सेव करें</translation>
 <translation id="7097046145876891318">कीमतों में समय के साथ हुए बदलावों को देखने के लिए, पता बार पर मौजूद 'कीमत का इतिहास' पर टैप करें</translation>
-<translation id="7098554251807199977">Gemini के साथ हुई आपकी बातचीत का डेटा या आपके <ph name="BEGIN_LINK" />Google Workspace से जुड़े डेटा<ph name="END_LINK" /> की समीक्षा नहीं की जाएगी. इसके अलावा, इस डेटा का इस्तेमाल जनरेटिव एआई मॉडल को और बेहतर बनाने के लिए भी नहीं किया जाएगा.</translation>
 <translation id="7102005569666697658">डाउनलोड हो रही है… <ph name="FILE_SIZE" /></translation>
 <translation id="7104701424653979232">मेन्यू → सेटिंग → पेमेंट का तरीका</translation>
 <translation id="7108338896283013870">छुपाएं</translation>
@@ -1990,7 +1992,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="7128693485119315539">आपके संगठन को, मैनेज किए जा रहे आपके खाते का ब्राउज़िंग डेटा देखने और मैनेज करने की ज़रूरत पड़ सकती है. जैसे, आपका ब्राउज़िंग इतिहास और पासवर्ड.</translation>
 <translation id="713215255510512027"><ph name="FILENAME" /> (<ph name="FILESIZE" />)</translation>
 <translation id="7136892417564438900">कैमरा अनुपलब्ध है</translation>
-<translation id="7138678301420049075">अन्य</translation>
 <translation id="7140355148730164340"><ph name="EMAIL" />. <ph name="AI_TIER" />.</translation>
 <translation id="7141960840225504692">आपके टैब बंद हो जाएंगे और ब्राउज़िंग डेटा मिटा दिया जाएगा</translation>
 <translation id="714291438898585119">स्टार के निशान वाला</translation>
@@ -2021,6 +2022,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="7223134495231529579">'डाउनलोड' में सेव करें</translation>
 <translation id="722339453342442311">अभी देखें</translation>
 <translation id="7227235818314667565">शेयर करने की प्रोसेस मैनेज करें</translation>
+<translation id="7232376892719594461">Gemini के साथ हुई आपकी बातचीत के डेटा या आपके <ph name="BEGIN_LINK" />Google Workspace के डेटा<ph name="END_LINK" /> की समीक्षा नहीं की जाएगी. इसके अलावा, इस डेटा का इस्तेमाल जनरेटिव एआई मॉडल की ट्रेनिंग के लिए भी नहीं किया जाएगा.</translation>
 <translation id="7233006041370588369">भरने के लिए कोई पासवर्ड चुनें.</translation>
 <translation id="7238074332967840767">सुरक्षा</translation>
 <translation id="723874023660911012">प्रोफ़ाइल स्विच करें</translation>
@@ -2035,6 +2037,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="728025568708172005">देखें कि यह सुविधा कैसे काम करती है</translation>
 <translation id="7280980607183752256">इस फ़ाइल को इंपोर्ट नहीं किया जा सकता</translation>
 <translation id="7282197670900591579">सिट्रन रंग वाली थीम</translation>
+<translation id="7283937415134849498">आपको आपकी दिलचस्पी के हिसाब से मदद मिले, इसके लिए Gemini आपका कुछ डेटा (जैसे, चैट का कुछ हिस्सा, जगह की जानकारी, और काम की अन्य जानकारी) Google की अन्य सेवाओं के साथ शेयर करता है. जैसे, Maps और फ़्लाइट. ये सेवाएं अपनी सुविधाओं को और बेहतर बनाने के लिए, Gemini में की गई गतिविधियों के इतिहास का इस्तेमाल कर सकती हैं. भले ही, आप बाद में यह डेटा मिटा दें. इस बारे में ज़्यादा जानने के लिए, <ph name="BEGIN_LINK" />Gemini Apps निजता हब<ph name="END_LINK" /> पर जाएं.</translation>
 <translation id="7293429513719260019">भाषा चुनें</translation>
 <translation id="72961285530871072">ऐसा करने पर, Level Up में आपकी अब तक की प्रोग्रेस हमेशा के लिए मिट जाएगी. साथ ही, आपकी प्रोफ़ाइल के लिए Level Up के इस्तेमाल से जुड़ा डेटा, अब Google को नहीं भेजा जाएगा.
 
@@ -2102,6 +2105,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="7486006552035434095">अपने डिवाइसों को सिंक करके रखें</translation>
 <translation id="7491131399623468277">Settings पर जाएं…</translation>
 <translation id="7491161827858509164">पहले डाउनलोड की गई फ़ाइलें देखने के लिए <ph name="BEGIN_LINK" />Files<ph name="END_LINK" /> खोलें</translation>
+<translation id="7496554840683586365">यह साइट, App Store को खोलने की कोशिश कर रही है. यह आपको गुप्त मोड से बाहर ले जाएगी.</translation>
 <translation id="7498234416455752244">बदलाव करना जारी रखें</translation>
 <translation id="7500244509706269886">ऑटोमैटिक भरने की सुविधा की मदद से फ़ॉर्म भरें</translation>
 <translation id="750493650310597496">0 चयनित</translation>
@@ -2136,6 +2140,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="7596103009408415410">{COUNT,plural, =1{क्या आपको इस्तेमाल नहीं किया जा रहा {COUNT} टैब बंद करना है?}one{क्या आपको इस्तेमाल नहीं किया जा रहा {COUNT} टैब बंद करना है?}other{क्या आपको इस्तेमाल नहीं किए जा रहे {COUNT} टैब बंद करने हैं?}}</translation>
 <translation id="7598439272585186139">ज़्यादा सुरक्षा पाएं</translation>
 <translation id="7600965453749440009">कभी भी <ph name="LANGUAGE" /> का अनुवाद न करें</translation>
+<translation id="760230853074995500">चैट की समीक्षा की जाती है और उनका इस्तेमाल जनरेटिव एआई मॉडल की ट्रेनिंग के लिए किया जाता है. आपके पास <ph name="BEGIN_LINK" />अपनी गतिविधियों के इतिहास को मैनेज<ph name="END_LINK" /> करने का विकल्प होता है. इसमें <ph name="BEGIN_LINK" />आपकी जगह की जानकारी<ph name="END_LINK" /> भी शामिल है. <ph name="BEGIN_LINK" />अपने विकल्पों के बारे में ज़्यादा जानें<ph name="END_LINK" />.</translation>
 <translation id="7603308509262646847">कार्डधारक का नाम <ph name="NAME" /> ऑटोमैटिक भरने का विकल्प चुनें</translation>
 <translation id="7603852183842204213">पॉप-अप ब्लॉक किए गए (<ph name="NUMBER_OF_BLOCKED_POPUPS" />)</translation>
 <translation id="7605594153474022051">समन्वयन काम नहीं कर रहा है</translation>
@@ -2145,6 +2150,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="7618220760967055820">चुनें कि टूलबार में कौनसा बटन दिखेगा</translation>
 <translation id="7620522820075868385">रद्द करें</translation>
 <translation id="762078666799342162"><ph name="BEGIN_LINK" />Files<ph name="END_LINK" /> में जाकर, पहले डाउनलोड की गई फ़ाइलें देखें</translation>
+<translation id="7636034359405891151">अपने कंप्यूटर पर वहीं से शुरू करें जहां आपने छोड़ा था</translation>
 <translation id="7638584964844754484">गलत 'पासफ़्रेज़'</translation>
 <translation id="7639276194483401980">{COUNT,plural, =0{पासवर्ड हैक या चोरी हुआ}=1{{COUNT} पासवर्ड हैक या चोरी हुआ}one{{COUNT} पासवर्ड हैक या चोरी हुआ}other{{COUNT} पासवर्ड हैक या चोरी हुए}}</translation>
 <translation id="7640669552036055091">Android पर इस्तेमाल किए जा रहे टैब</translation>
@@ -2421,7 +2427,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="8439758443371991593">'रीडिंग लिस्ट में जोड़ें' विकल्प को छिपाएं</translation>
 <translation id="8443986842926457191">यूआरएल 2048 वर्णों से ज़्यादा का है</translation>
 <translation id="8449869326050867919">पासवर्ड शेयर किया गया</translation>
-<translation id="8461708300275916315">अगर आपकी उम्र 18 साल से कम है</translation>
 <translation id="8473815223723723001">Gemini की मदद से इमेज में बदलाव करें</translation>
 <translation id="8473863474539038330">पते और अन्य जानकारी</translation>
 <translation id="8474378002946546633">नोटिफ़िकेशन की अनुमति दें</translation>
@@ -2501,7 +2506,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="8672733398999596205">सभी चालू करें</translation>
 <translation id="8674716540979958118">आपके पासवर्ड या तो हैक हुए हैं या चोरी हुए हैं.</translation>
 <translation id="8679900250380464358">रीडिंग लिस्ट में जोड़ें</translation>
-<translation id="8680643216091361291">आपकी <ph name="BEGIN_LINK" />गतिविधि सेव करके रखने की सेटिंग<ph name="END_LINK" /> डिफ़ॉल्ट रूप से बंद है. इसके बंद होने पर, Google आपकी चैट को तीन दिनों तक सेव करके रखता है. इन चैट का इस्तेमाल, Gemini Apps को सुरक्षित रखने और यह पक्का करने के लिए किया जाता है कि ये सही तरीके से काम करते रहें. साथ ही, चैट के दौरान दिए गए आपके सुझाव, शिकायत या राय से हमें Gemini Apps से जुड़ी समस्याएं हल करने में मदद मिलती है. गतिविधि सेव करके रखने की सेटिंग चालू करें, ताकि Google के एआई को सभी के लिए और बेहतर बनाया जा सके.</translation>
 <translation id="8680787084697685621">खाते में साइन इन से जुड़ी जानकारियां पुरानी हो गई हैं.</translation>
 <translation id="868648444055742370">"<ph name="SITE_DOMAIN" />" आपके माइक्रोफ़ोन को ऐक्सेस नहीं कर सकता है</translation>
 <translation id="8690752723634292147">मिटाने की पुष्टि करें</translation>
@@ -2533,6 +2537,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="8746155870861185046">हाइलाइट किया गया टेक्स्ट शेयर करें</translation>
 <translation id="8748678031495824833">पेज पर दिए गए एआई टूल इस्तेमाल करें</translation>
 <translation id="8750037785291841318">आपको अपने टैब यहां मिलेंगे</translation>
+<translation id="8751126814549746156">आपकी गतिविधियों का इतिहास 18 महीनों के बाद अपने-आप मिट जाता है. सेटिंग में जाकर, इस समयावधि को बदला जा सकता है. सेवा देने वाली कंपनियों ने जिन चैट की समीक्षा की है उन्हें आपके खाते से अलग कर दिया जाता है और तीन सालों तक सेव करके रखा जाता है. गतिविधियों के इतिहास की सेटिंग को किसी भी समय <ph name="BEGIN_LINK" />बंद<ph name="END_LINK" /> किया जा सकता है.</translation>
 <translation id="8756969031206844760">पासवर्ड अपडेट करें?</translation>
 <translation id="8763613688786959833">आखिरी टैब पर जाएं</translation>
 <translation id="8766790350274092814"><ph name="WEBSITE" /> और <ph name="SECOND_WEBSITE" /> के पासवर्ड मिटा दिए जाएंगे. हालांकि, आपके खाते नहीं मिटाए जाएंगे.</translation>
@@ -2559,7 +2564,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="882557203579758546">पेज में ढूंढें…</translation>
 <translation id="8829809207373502270">यह पासकी अब काम नहीं करती है. इसे <ph name="WEBSITE" /> से मिटा दिया गया है और जल्द ही इसे यहां से भी मिटा दिया जाएगा. <ph name="BEGIN_LINK" />पासकी के बारे में जानकारी<ph name="END_LINK" /></translation>
 <translation id="8831208860914609320">जिन बटन का इस्तेमाल नहीं किया जा रहा है उन्हें बंद करें</translation>
-<translation id="8831871601813227635">हमारी <ph name="BEGIN_LINK" />शर्तें<ph name="END_LINK" />, <ph name="BEGIN_LINK" />कोरिया के लिए जगह की जानकारी के बारे में सेवा की शर्तें<ph name="END_LINK" />, और <ph name="BEGIN_LINK" />निजता नोटिस<ph name="END_LINK" /> में बताए गए नियम लागू होते हैं. Google के एआई को और बेहतर बनाने के लिए, चैट की समीक्षा की जाती है और उनका इस्तेमाल किया जाता है. Gemini एक एआई है और इससे गलतियां हो सकती हैं. जैसे, यह लोगों के बारे में गलत जानकारी दे सकता है. ऐसा हो सकता है कि कोई कॉन्टेंट हर किसी के लिए सही न हो. <ph name="BEGIN_LINK" />अपनी गतिविधि का डेटा मैनेज<ph name="END_LINK" /> किया जा सकता है. इसमें आपकी जगह की जानकारी भी शामिल है. <ph name="BEGIN_LINK" />आपके लिए मौजूद विकल्पों के बारे में जानें<ph name="END_LINK" /></translation>
 <translation id="8837654851594567190">पब्लिशर के मुताबिक क्रम से लगाएं</translation>
 <translation id="884351711508006491">आपकी जानकारी आपके डिवाइस में सेव हो गई है.</translation>
 <translation id="8844136307393039959">आपके ट्रैक किए गए प्रॉडक्ट की कीमत में गिरावट</translation>
@@ -2579,6 +2583,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="8893208530912252670">वीडियो</translation>
 <translation id="890009681345348416">40 से ज़्यादा पासवर्ड ऑटोमैटिक तरीके से भरे गए</translation>
 <translation id="8900845556227858314">ब्राउज़र ऐप्लिकेशन</translation>
+<translation id="8903042868629070803">अगर आपकी उम्र 18 साल या इससे ज़्यादा है, तो Google आपकी गतिविधियों के इतिहास का इस्तेमाल, <ph name="BEGIN_LINK" />जनरेटिव एआई मॉडल को ट्रेन करने<ph name="END_LINK" /> के लिए भी करता है. आने वाले समय में की जाने वाली चैट के लिए इस सेटिंग को किसी भी समय <ph name="BEGIN_LINK" />बंद<ph name="END_LINK" /> किया जा सकता है.</translation>
 <translation id="890565330728586731">वापस जाएं</translation>
 <translation id="8907722425137681851">पेज में ढूंढना…</translation>
 <translation id="8909135823018751308">शेयर करें…</translation>
@@ -2606,6 +2611,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="8976382372951310360">सहायता</translation>
 <translation id="8976414606286374109">कार्ड आपके Google खाते में सेव हो जाते हैं.</translation>
 <translation id="8981454092730389528">Google गतिविधि कंट्रोल</translation>
+<translation id="8987736167266086032">वहीं से प्रारंभ करें जहां आपने छोड़ा था</translation>
 <translation id="8988107725234939347"><ph name="WEBSITE_TITLE" />, पिन की गई साइट</translation>
 <translation id="8989779557457435460">डिफ़ॉल्ट रूप से मौजूदा टैब को शेयर करें</translation>
 <translation id="8990960056509724223">आपके संगठन की नीतियों की वजह से, फ़ाइल सेव नहीं की जा सकी</translation>
@@ -2622,7 +2628,6 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="9039373489628511875">बैंडविड्थ</translation>
 <translation id="9042363670218758847">तेज़ी से खोजने के लिए बनाए गए लेआउट पर स्विच करें</translation>
 <translation id="9042893549633094279">निजता और सुरक्षा</translation>
-<translation id="9044703854323320868">Gmail मैसेज <ph name="INDEX" /></translation>
 <translation id="9055291197094969722">अपने खुले हुए टैब व्यवस्थित करने और बेहतर तरीके काम करने के लिए टैब ग्रुप बनाएं</translation>
 <translation id="9055580485132823283">{password_count} पासवर्ड, {passkey_count} पासकी, और उन साइटों और ऐप्लिकेशन की सूची को मिटा दिया जाएगा जिनके लिए, आपने साइन-इन करने के क्रेडेंशियल कभी भी सेव न करने का विकल्प चुना है. साइटों और ऐप्लिकेशन के लिए बनाए गए किसी भी खाते को मिटाया नहीं जाएगा.</translation>
 <translation id="9057030985451135243">शेयर किए गए टैब ग्रुप के बारे में जानें</translation>
@@ -2631,6 +2636,7 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="9066097352053395362">'बुकमार्क में बदलाव करें' विकल्प को छिपाएं</translation>
 <translation id="9070824521421603770">आपको साइन आउट कर दिया जाएगा और टैब बंद हो जाएंगे</translation>
 <translation id="9072837124205571418">सभी डिवाइसों के टैब ग्रुप</translation>
+<translation id="9073322251019919253">Gemini एक एआई है और इससे गलतियां हो सकती हैं. जैसे, यह लोगों के बारे में गलत जानकारी दे सकता है. ऐसा हो सकता है कि कुछ कॉन्टेंट हर किसी के लिए सही न हो. जनरेटिव एआई मॉडल को ट्रेन करने के लिए, चैट की समीक्षा की जाती है और उनका इस्तेमाल किया जाता है. आपके पास <ph name="BEGIN_LINK" />अपनी गतिविधियों के इतिहास को मैनेज करने<ph name="END_LINK" /> का विकल्प है. इसमें <ph name="BEGIN_LINK" />आपकी जगह की जानकारी<ph name="END_LINK" /> भी शामिल है. <ph name="BEGIN_LINK" />अपने विकल्पों के बारे में ज़्यादा जानें<ph name="END_LINK" />. हमारी <ph name="BEGIN_LINK" />शर्तें<ph name="END_LINK" /> और <ph name="BEGIN_LINK" />निजता नोटिस<ph name="END_LINK" /> में बताए गए नियम लागू होते हैं.</translation>
 <translation id="9081058212938299310"><ph name="USERNAME" /> का पासवर्ड अपडेट करना चाहते हैं?</translation>
 <translation id="908365381820697818">अब Gmail और अन्य ऐप्लिकेशन से जानकारी खोजी और भरी जा सकती है</translation>
 <translation id="9083838294503912307">सभी डिवाइस पर सिंक करने और मनमुताबिक बनाने के लिए, 'सिंक करें' को चालू करें.</translation>
@@ -2640,12 +2646,14 @@ Handoff को Settings के General अनुभाग में भी स�
 <translation id="9090979472668095374">जवाब को पढ़कर सुनाएं</translation>
 <translation id="9094033019050270033">पासवर्ड अपडेट करें</translation>
 <translation id="9098541895599151034">क्या आपको <ph name="NUMBER_OF_ACCOUNTS" /> खातों के पासवर्ड मिटाने हैं?</translation>
+<translation id="909874878420399003">अपने-आप सबमिट होने की सुविधा</translation>
 <translation id="9099233023029360602">हर बार पूछें कि कौनसे खाते का इस्तेमाल करना है</translation>
 <translation id="9099821309562615674">पक्का करें कि आपको जिस टेक्स्ट का अनुवाद चाहिए वह फ़्रेम में हो और साफ़-साफ़ दिख रहा हो.</translation>
 <translation id="9100610230175265781">पासफ़्रेज़ ज़रूरी है</translation>
 <translation id="91023216973987714">पेमेंट के तरीके</translation>
 <translation id="9106655997975673326">"<ph name="SOURCE_DEVICE" />" से</translation>
 <translation id="9107664647686727385">देखें कि पासवर्ड हैक या चोरी तो नहीं हुआ है</translation>
+<translation id="9115035712231910133">अटैच की गई इमेज {title}</translation>
 <translation id="9119764377203471454">अटैचमेंट नहीं जोड़े जा सके</translation>
 <translation id="9124387962554796433">Search और अन्य Google सेवाओं को आपके हिसाब से बनाने के लिए, Google आपका ब्राउज़िंग इतिहास इस्तेमाल कर सकता है.</translation>
 <translation id="9124978074365039456">अपनी फ़ोटो गैलरी और कैमरे का इस्तेमाल करके तस्वीरों में दिखने वाली चीज़ों को खरीदें या उनकी पहचान करें. इसके अलावा, तस्वीरों में मौजूद टेक्स्ट का अनुवाद भी करवाया जा सकता है</translation>

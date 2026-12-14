@@ -5,6 +5,7 @@
 #include "components/safe_browsing/core/browser/client_side_detection_host_base.h"
 
 #include <string_view>
+#include <utility>
 
 #include "base/check.h"
 #include "base/command_line.h"
@@ -34,10 +35,10 @@
 #include "components/safe_browsing/core/browser/client_side_detection_service_base.h"
 #include "components/safe_browsing/core/browser/verdict_cache_manager.h"
 #include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/phishing_classifier/scorer.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/safe_browsing/core/common/safebrowsing_switches.h"
 #include "components/safe_browsing/core/common/utils.h"
-#include "components/safe_browsing/core/common/visual_utils.h"
 #include "components/url_formatter/url_fixer.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "url/gurl.h"
@@ -46,6 +47,44 @@
 namespace safe_browsing {
 
 namespace {
+
+PhishingDetectorResult ToPhishingDetectorResult(
+    PhishingClassifier::Result result) {
+  switch (result) {
+    case PhishingClassifier::Result::kSuccess:
+      return PhishingDetectorResult::CLASSIFICATION_SUCCESS;
+    case PhishingClassifier::Result::kInvalidScore:
+      return PhishingDetectorResult::INVALID_SCORE;
+    case PhishingClassifier::Result::kInvalidURLFormatRequest:
+      return PhishingDetectorResult::INVALID_URL_FORMAT_REQUEST;
+    case PhishingClassifier::Result::kInvalidDocumentLoader:
+      return PhishingDetectorResult::INVALID_DOCUMENT_LOADER;
+    case PhishingClassifier::Result::kURLFeatureExtractionFailed:
+      return PhishingDetectorResult::URL_FEATURE_EXTRACTION_FAILED;
+    case PhishingClassifier::Result::kDOMExtractionFailed:
+      return PhishingDetectorResult::DOM_EXTRACTION_FAILED;
+    case PhishingClassifier::Result::kTermExtractionFailed:
+      return PhishingDetectorResult::TERM_EXTRACTION_FAILED;
+    case PhishingClassifier::Result::kVisualExtractionFailed:
+      return PhishingDetectorResult::VISUAL_EXTRACTION_FAILED;
+  }
+}
+
+ClientSideDetectionHostBase::ImageEmbeddingResult ToImageEmbeddingResult(
+    PhishingImageEmbedder::Result result) {
+  switch (result) {
+    case PhishingImageEmbedder::Result::kSuccess:
+      return ClientSideDetectionHostBase::ImageEmbeddingResult::kSuccess;
+    case PhishingImageEmbedder::Result::kInvalidURLFormatRequest:
+      return ClientSideDetectionHostBase::ImageEmbeddingResult::
+          kInvalidURLFormatRequest;
+    case PhishingImageEmbedder::Result::kInvalidDocumentLoader:
+      return ClientSideDetectionHostBase::ImageEmbeddingResult::
+          kInvalidDocumentLoader;
+    case PhishingImageEmbedder::Result::kVisualExtractionFailed:
+      return ClientSideDetectionHostBase::ImageEmbeddingResult::kFailed;
+  }
+}
 
 // Normalizes a potential command to account for capitalization, pathing, and
 // file extensions.
@@ -199,6 +238,9 @@ ClientSideDetectionHostBase::ClientSideDetectionHostBase(
   if (history_service_) {
     history_service_observer_.Observe(history_service_);
   }
+  classifier_ = std::make_unique<PhishingClassifier>();
+  image_embedder_ = std::make_unique<PhishingImageEmbedder>();
+  SubscribeToScorerUpdates();
 }
 
 PrefService* ClientSideDetectionHostBase::GetPrefs() const {
@@ -258,7 +300,276 @@ void ClientSideDetectionHostBase::HistoryServiceBeingDeleted(
   history_service_observer_.Reset();
 }
 
-ClientSideDetectionHostBase::~ClientSideDetectionHostBase() = default;
+ClientSideDetectionHostBase::~ClientSideDetectionHostBase() {
+  // The classifier and embedder DCHECK that nothing is pending when they are
+  // destroyed.
+  CancelBrowserSideClassification();
+}
+
+void ClientSideDetectionHostBase::set_client_side_detection_service_for_testing(
+    base::WeakPtr<ClientSideDetectionServiceBase> service) {
+  OnScorerChanged();
+  csd_service_ = service;
+  SubscribeToScorerUpdates();
+}
+
+void ClientSideDetectionHostBase::SubscribeToScorerUpdates() {
+  scorer_update_subscription_ = base::CallbackListSubscription();
+  if (!csd_service_) {
+    return;
+  }
+  // `base::Unretained` is safe: the subscription is a member and is destroyed
+  // before `this`.
+  scorer_update_subscription_ = csd_service_->RegisterCallbackForScorerUpdates(
+      base::BindRepeating(&ClientSideDetectionHostBase::OnScorerChanged,
+                          base::Unretained(this)));
+}
+
+void ClientSideDetectionHostBase::OnScorerChanged() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // The previous `Scorer` is destroyed asynchronously on a background thread,
+  // unmapping its model file. Cancel in-flight requests and clear cached raw
+  // pointers to prevent use-after-free (crbug.com/561910278).
+  CancelPendingRequests();
+  // Platforms cancel the engines from their `CancelPendingRequests()` too, but
+  // the engines must never continue past this point with a stale `Scorer`.
+  CancelBrowserSideClassification();
+  classifier_->set_scorer(nullptr);
+  image_embedder_->set_scorer(nullptr);
+  // The dropped request will never report back; do not leave CSD looking busy
+  // until the next navigation. (Platforms whose `CancelPendingRequests()`
+  // already resets these are unaffected.)
+  set_is_classifying(false);
+  set_is_csd_running(false);
+}
+
+void ClientSideDetectionHostBase::CancelBrowserSideClassification() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Both cancel methods are idempotent and safe to call when nothing is
+  // pending.
+  classifier_->CancelPendingClassification();
+  image_embedder_->CancelPendingImageEmbedding();
+  classification_image_ = gfx::Image();
+}
+
+void ClientSideDetectionHostBase::OnVisualClassificationEarlyReturn(
+    VisualClassificationEarlyReturnReason reason) {
+  set_is_csd_running(false);
+  base::UmaHistogramEnumeration(
+      "SBClientPhishing.VisualClassificationEarlyReturnReason", reason);
+}
+
+ClientSideDetectionType
+ClientSideDetectionHostBase::MaybeUpgradeRequestTypeForImageEmbeddingMatch(
+    ClientSideDetectionType request_type) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (IsEnhancedProtectionEnabled() &&
+      request_type == ClientSideDetectionType::TRIGGER_MODELS &&
+      base::FeatureList::IsEnabled(kClientSideDetectionImageEmbeddingMatch)) {
+    return ClientSideDetectionType::IMAGE_EMBEDDING_MATCH;
+  }
+  return request_type;
+}
+
+void ClientSideDetectionHostBase::StartVisualClassification(
+    const GURL& url,
+    ClientSideDetectionType request_type,
+    bool is_sample_ping,
+    std::optional<bool> did_match_high_confidence_allowlist,
+    const gfx::Image& image) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  Scorer* scorer = csd_service_ ? csd_service_->GetScorer() : nullptr;
+  if (!scorer) {
+    OnVisualClassificationEarlyReturn(
+        VisualClassificationEarlyReturnReason::kScorerMissingAfterSnapshot);
+    return;
+  }
+
+  classifier_->set_scorer(scorer);
+  image_embedder_->set_scorer(scorer);
+
+  LogClientSideDetectionEvent(
+      ClientSideDetectionEvent::kImageClassificationBegin, request_type);
+
+  request_type = MaybeUpgradeRequestTypeForImageEmbeddingMatch(request_type);
+
+  set_is_classifying(true);
+  classifier_->SetClientSideDetectionType(request_type);
+  base::TimeTicks classification_start_time = tick_clock()->NowTicks();
+  classifier_->BeginClassification(
+      url, image,
+      base::BindOnce(&ClientSideDetectionHostBase::OnVisualClassificationDone,
+                     base_weak_factory_.GetWeakPtr(), url, image, request_type,
+                     is_sample_ping, did_match_high_confidence_allowlist,
+                     classification_start_time));
+}
+
+void ClientSideDetectionHostBase::OnVisualClassificationDone(
+    const GURL& url,
+    const gfx::Image& image,
+    ClientSideDetectionType request_type,
+    bool is_sample_ping,
+    std::optional<bool> did_match_high_confidence_allowlist,
+    base::TimeTicks classification_start_time,
+    const ClientPhishingRequest& verdict,
+    PhishingClassifier::Result result) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (result == PhishingClassifier::Result::kSuccess) {
+    // Retain the capture for subsequent image embedding matching and
+    // reporting.
+    classification_image_ = image;
+  }
+
+  PhishingDetectionDone(request_type, is_sample_ping,
+                        did_match_high_confidence_allowlist,
+                        /*is_invalid_ip=*/false, classification_start_time,
+                        ToPhishingDetectorResult(result), verdict);
+}
+
+void ClientSideDetectionHostBase::StartBrowserSideImageEmbedding(
+    std::unique_ptr<ClientPhishingRequest> verdict,
+    std::optional<bool> did_match_high_confidence_allowlist,
+    bool is_invalid_ip,
+    PhishingDetectorResult result) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  last_phishing_detector_result_ = result;
+  bool should_run_image_embedding =
+      IsEnhancedProtectionEnabled() && csd_service_ &&
+      csd_service_->HasImageEmbeddingModel() &&
+      csd_service_->IsModelMetadataImageEmbeddingVersionMatching() &&
+      !verdict->has_image_feature_embedding();
+
+  visual_utils::CanExtractVisualFeaturesResult
+      can_extract_visual_features_result = DetermineVisualFeaturesExtraction();
+
+  // Clear the blurred image from the visual features if we should not extract
+  // visual features.
+  if (can_extract_visual_features_result !=
+      visual_utils::CanExtractVisualFeaturesResult::kCanExtractVisualFeatures) {
+    if (verdict->has_visual_features()) {
+      verdict->mutable_visual_features()->clear_image();
+    }
+  } else {
+    base::UmaHistogramBoolean("SBClientPhishing.HasVisualFeaturesImage2",
+                              verdict->has_visual_features() &&
+                                  verdict->visual_features().has_image());
+  }
+
+  if (!should_run_image_embedding) {
+    // Browser-side image embedding is not required or enabled. Release the
+    // capture to minimize memory usage.
+    ResetUniformImageRetryState();
+    classification_image_ = gfx::Image();
+    MaybeStartIntelligentScanForScamDetection(
+        std::move(verdict), did_match_high_confidence_allowlist, is_invalid_ip);
+    return;
+  }
+
+  bool can_extract_visual_features =
+      result == PhishingDetectorResult::CLASSIFICATION_SKIPPED ||
+      can_extract_visual_features_result ==
+          visual_utils::CanExtractVisualFeaturesResult::
+              kCanExtractVisualFeatures;
+  LogClientSideDetectionEvent(ClientSideDetectionEvent::kImageEmbeddingBegin,
+                              verdict->client_side_detection_type());
+  set_image_embedding_start_time(tick_clock()->NowTicks());
+
+  if (!classification_image_.IsEmpty()) {
+    // Hand the retained capture to the embedder and release it to minimize
+    // memory usage.
+    gfx::Image image = std::exchange(classification_image_, gfx::Image());
+    BeginBrowserSideImageEmbedding(
+        std::move(verdict), did_match_high_confidence_allowlist, is_invalid_ip,
+        can_extract_visual_features, image);
+    return;
+  }
+
+  // No capture was retained, e.g. because classification was skipped for a
+  // non-page-load trigger. Capture the page now, as the renderer-side embedder
+  // does on demand, unless no `Scorer` is available to run the embedder anyway.
+  // Note that platforms may run the callback synchronously (e.g. when there
+  // is nothing to capture), in which case the rest of the ping flow nests
+  // inside this call, just like the early-return path above.
+  if (!csd_service_ || !csd_service_->GetScorer()) {
+    PhishingImageEmbeddingDone(
+        std::move(verdict), did_match_high_confidence_allowlist, is_invalid_ip,
+        ImageEmbeddingResult::kImageEmbedderNotReady,
+        /*image_feature_embedding=*/std::nullopt,
+        /*visual_features=*/std::nullopt);
+    return;
+  }
+  CaptureScreenshot(
+      base::BindOnce(&ClientSideDetectionHostBase::OnImageEmbeddingCaptureDone,
+                     base_weak_factory_.GetWeakPtr(), std::move(verdict),
+                     did_match_high_confidence_allowlist, is_invalid_ip,
+                     can_extract_visual_features));
+}
+
+void ClientSideDetectionHostBase::OnImageEmbeddingCaptureDone(
+    std::unique_ptr<ClientPhishingRequest> verdict,
+    std::optional<bool> did_match_high_confidence_allowlist,
+    bool is_invalid_ip,
+    bool can_extract_visual_features,
+    const gfx::Image& image) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (image.IsEmpty()) {
+    PhishingImageEmbeddingDone(std::move(verdict),
+                               did_match_high_confidence_allowlist,
+                               is_invalid_ip, ImageEmbeddingResult::kFailed,
+                               /*image_feature_embedding=*/std::nullopt,
+                               /*visual_features=*/std::nullopt);
+    return;
+  }
+
+  // `StartBrowserSideImageEmbedding()` verified a `Scorer` was present, and
+  // any scorer change since then calls `OnScorerChanged()` ->
+  // `CancelPendingRequests()`, invalidating `base_weak_factory_`.
+  CHECK(csd_service_ && csd_service_->GetScorer());
+  BeginBrowserSideImageEmbedding(
+      std::move(verdict), did_match_high_confidence_allowlist, is_invalid_ip,
+      can_extract_visual_features, image);
+}
+
+void ClientSideDetectionHostBase::BeginBrowserSideImageEmbedding(
+    std::unique_ptr<ClientPhishingRequest> verdict,
+    std::optional<bool> did_match_high_confidence_allowlist,
+    bool is_invalid_ip,
+    bool can_extract_visual_features,
+    const gfx::Image& image) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  image_embedder_->set_scorer(csd_service_->GetScorer());
+  image_embedder_->BeginImageEmbedding(
+      image, can_extract_visual_features,
+      base::BindOnce(&ClientSideDetectionHostBase::OnImageEmbeddingDone,
+                     base_weak_factory_.GetWeakPtr(), std::move(verdict),
+                     did_match_high_confidence_allowlist, is_invalid_ip));
+}
+
+void ClientSideDetectionHostBase::OnImageEmbeddingDone(
+    std::unique_ptr<ClientPhishingRequest> verdict,
+    std::optional<bool> did_match_high_confidence_allowlist,
+    bool is_invalid_ip,
+    PhishingImageEmbedder::Result result,
+    const ImageFeatureEmbedding& image_embedding,
+    const VisualFeatures& visual_features) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  ImageEmbeddingResult final_result = ToImageEmbeddingResult(result);
+  if (final_result == ImageEmbeddingResult::kSuccess &&
+      image_embedding.embedding_value_size() == 0) {
+    final_result = ImageEmbeddingResult::kFailed;
+  }
+  std::optional<ImageFeatureEmbedding> embedding;
+  std::optional<VisualFeatures> visual;
+  if (final_result == ImageEmbeddingResult::kSuccess) {
+    embedding = image_embedding;
+    visual = visual_features;
+  }
+  // The capture is no longer needed. Release it to minimize memory usage.
+  classification_image_ = gfx::Image();
+  PhishingImageEmbeddingDone(
+      std::move(verdict), did_match_high_confidence_allowlist, is_invalid_ip,
+      final_result, std::move(embedding), std::move(visual));
+}
 
 void ClientSideDetectionHostBase::ResetUniformImageRetryState() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -391,6 +702,7 @@ void ClientSideDetectionHostBase::PhishingDetectionDone(
   // be sent.
   if (result != PhishingDetectorResult::CLASSIFICATION_SUCCESS &&
       result != PhishingDetectorResult::CLASSIFICATION_SKIPPED) {
+    classification_image_ = gfx::Image();
     is_csd_running_ = false;
     if (request_type == ClientSideDetectionType::USER_REPORT) {
       MaybeRunUserReportCallback();
@@ -434,6 +746,7 @@ void ClientSideDetectionHostBase::PhishingDetectionDone(
         std::make_unique<ClientPhishingRequest>(std::move(*verdict)),
         did_match_high_confidence_allowlist, is_invalid_ip, result);
   } else {
+    classification_image_ = gfx::Image();
     is_csd_running_ = false;
     if (request_type == ClientSideDetectionType::USER_REPORT) {
       MaybeRunUserReportCallback();
@@ -537,6 +850,7 @@ void ClientSideDetectionHostBase::MaybeSendClientPhishingRequest(
           ClientSideDetectionType::TRIGGER_MODELS &&
       verdict->report_type() == ClientPhishingRequest::FULL_REPORT;
   if (trigger_models_request_skipped) {
+    classification_image_ = gfx::Image();
     is_csd_running_ = false;
     return;
   }
@@ -1016,6 +1330,11 @@ void ClientSideDetectionHostBase::
           ? "ClientSideDetectionScamDetectionRequestWithUrl.Enabled"
           : "ClientSideDetectionScamDetectionRequestWithUrl.Control");
 
+  verdict->mutable_population()->add_finch_active_groups(
+      base::FeatureList::IsEnabled(kClientSideDetectionIncludeTitleInInnerText)
+          ? "ClientSideDetectionIncludeTitleInInnerText.Enabled"
+          : "ClientSideDetectionIncludeTitleInInnerText.Control");
+
   if (verdict->client_side_detection_type() ==
       ClientSideDetectionType::FORCE_REQUEST) {
     if (base::FeatureList::IsEnabled(
@@ -1039,6 +1358,11 @@ void ClientSideDetectionHostBase::
       base::FeatureList::IsEnabled(kClientSideDetectionServerModelMultimodal)
           ? "ClientSideDetectionServerModelMultimodal.Enabled"
           : "ClientSideDetectionServerModelMultimodal.Control");
+
+  verdict->mutable_population()->add_finch_active_groups(
+      base::FeatureList::IsEnabled(kClientSideDetectionIframeInnerText)
+          ? "ClientSideDetectionIframeInnerText.Enabled"
+          : "ClientSideDetectionIframeInnerText.Control");
 
   if (verdict->client_side_detection_type() ==
       ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED) {
@@ -1439,6 +1763,17 @@ void ClientSideDetectionHostBase::OnInnerTextComplete(
     std::optional<bool> did_match_high_confidence_allowlist,
     bool is_invalid_ip,
     std::string inner_text) {
+  if (base::FeatureList::IsEnabled(
+          kClientSideDetectionIncludeTitleInInnerText) &&
+      inner_text.size() > kInnerTextMinThresholdBytes) {
+    std::string page_title = GetPageTitle();
+    base::UmaHistogramCounts10000(
+        "SBClientPhishing.IntelligentScanPageTitleSize", page_title.size());
+    if (!page_title.empty()) {
+      inner_text = base::StrCat({page_title, "\n", inner_text});
+    }
+  }
+
   base::UmaHistogramCounts100000(
       "SBClientPhishing.IntelligentScanInnerTextSize", inner_text.size());
   base::UmaHistogramCounts100000(
@@ -1480,6 +1815,22 @@ void ClientSideDetectionHostBase::StartIntelligentScan(
     std::string inner_text,
     std::optional<std::string> tab_screenshot) {
   last_intelligent_scan_tab_screenshot_for_testing_.reset();
+  if (tab_screenshot.has_value() && !tab_screenshot->empty()) {
+    base::UmaHistogramCounts10M(
+        "SBClientPhishing.Multimodal.ScreenshotCaptureSize",
+        tab_screenshot->size());
+    const int max_screenshot_bytes =
+        kClientSideDetectionServerModelMultimodalMaxScreenshotBytes.Get();
+    const bool exceeds_max_size =
+        max_screenshot_bytes >= 0 &&
+        tab_screenshot->size() > static_cast<size_t>(max_screenshot_bytes);
+    base::UmaHistogramBoolean(
+        "SBClientPhishing.Multimodal.ScreenshotExceedsMaxSize",
+        exceeds_max_size);
+    if (exceeds_max_size) {
+      tab_screenshot.reset();
+    }
+  }
   if ((!tab_screenshot.has_value() || tab_screenshot->empty()) &&
       inner_text.size() <= kInnerTextMinThresholdBytes) {
     IntelligentScanInfo intelligent_scan_info;
@@ -1496,14 +1847,12 @@ void ClientSideDetectionHostBase::StartIntelligentScan(
     return;
   }
 
-  last_intelligent_scan_tab_screenshot_for_testing_ = std::move(tab_screenshot);
+  last_intelligent_scan_tab_screenshot_for_testing_ = tab_screenshot;
   LogClientSideDetectionEvent(ClientSideDetectionEvent::kIntelligentScanBegin,
                               verdict->client_side_detection_type());
   std::string url = verdict->url();
-  // TODO(b/538133674): Pass `tab_screenshot` to `StartIntelligentScan` once
-  // `ScamDetectionRequest` proto is updated with `tab_screenshot`.
   intelligent_scan_id_ = intelligent_scan_delegate_->StartIntelligentScan(
-      inner_text, std::move(url),
+      inner_text, std::move(url), std::move(tab_screenshot),
       base::BindOnce(&ClientSideDetectionHostBase::OnIntelligentScanDone,
                      base_weak_factory_.GetWeakPtr(), std::move(verdict),
                      did_match_high_confidence_allowlist, is_invalid_ip));

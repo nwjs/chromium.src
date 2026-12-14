@@ -57,17 +57,14 @@ if (is_ios) {
     bundle_data("components_tests_distiller_bundle_data") {
       testonly = true
       public_deps =
-          [ "//components/dom_distiller/core:dom_distiller_viewer_js" ]
+          [ "//components/web_distiller/core:web_distiller_viewer_js" ]
       sources = [
-        "$root_gen_dir/components/dom_distiller/core/javascript/dom_distiller_viewer.js",
-        "//third_party/dom_distiller_js/dist/test/data/out/domdistillerjstest.js",
-        "//third_party/dom_distiller_js/dist/test/data/war/test.html",
+        "$root_gen_dir/components/web_distiller/core/javascript/web_distiller_viewer.js",
         "//third_party/node/node_modules/chai/index.js",
         "//third_party/node/node_modules/mocha/mocha.js",
-        "dom_distiller/core/javascript/domdistiller.js",
-        "dom_distiller/core/javascript/extract_features.js",
-        "dom_distiller/core/javascript/readability_distiller.js",
-        "dom_distiller/core/javascript/readability_triggering.js",
+        "web_distiller/core/javascript/extract_features.js",
+        "web_distiller/core/javascript/web_distiller.js",
+        "web_distiller/core/javascript/web_distiller_triggering.js",
       ]
       outputs = [ "{{bundle_resources_dir}}/" +
                   "{{source_root_relative_dir}}/{{source_file_part}}" ]
@@ -115,7 +112,6 @@ test("components_unittests") {
       "test/data/crx_file/",
       "test/data/custom_handlers/",
       "test/data/device_signals/",
-      "test/data/dom_distiller/",
       "test/data/explore_sites/",
       "test/data/feed/",
       "test/data/fenced_frames/",
@@ -156,6 +152,7 @@ test("components_unittests") {
       "test/data/webapps/",
       "test/data/webcrypto/",
       "test/data/web_database/",
+      "test/data/web_distiller/",
       "test/data/web_package/",
       "test/data/webp_transcode/",
       "test/data/web_view/",
@@ -230,7 +227,6 @@ test("components_unittests") {
     "//components/device_event_log:unit_tests",
     "//components/device_reauth:unit_tests",
     "//components/device_signals/core:unit_tests",
-    "//components/dom_distiller/core:unit_tests",
     "//components/download:unit_tests",
     "//components/encrypted_messages:unit_tests",
     "//components/enterprise/device_trust/core/attestation:unit_tests",
@@ -401,6 +397,7 @@ test("components_unittests") {
     "//components/variations/service:unit_tests",
     "//components/vector_icons:unit_tests",
     "//components/wallet/core/browser:unit_tests",
+    "//components/web_distiller/core:unit_tests",
     "//components/web_resource:unit_tests",
     "//components/webauthn/core/browser:unit_tests",
     "//components/webauthn/core/browser/device_authorization:unit_tests",
@@ -498,7 +495,6 @@ test("components_unittests") {
       "//components/discardable_memory/client:unit_tests",
       "//components/discardable_memory/common:unit_tests",
       "//components/discardable_memory/service:unit_tests",
-      "//components/dom_distiller/content/browser:unit_tests",
       "//components/domain_reliability:unit_tests",
       "//components/drive:unit_tests",
       "//components/embedder_support:unit_tests",
@@ -514,7 +510,6 @@ test("components_unittests") {
       "//components/heavy_ad_intervention:unit_tests",
       "//components/history/content/browser:unit_tests",
       "//components/history_clusters/core:unit_tests",
-      "//components/history_embeddings/core:unit_tests",
       "//components/infobars/content:unit_tests",
       "//components/input:unit_tests",
       "//components/invalidation:unit_tests",
@@ -579,6 +574,7 @@ test("components_unittests") {
       "//components/visitedlink/test:unit_tests",
       "//components/wallet/content/browser:unit_tests",
       "//components/web_cache/browser:unit_tests",
+      "//components/web_distiller/content/browser:unit_tests",
       "//components/web_package:unit_tests",
       "//components/web_package/test_support:unit_tests",
       "//components/webapps/browser:unit_tests",
@@ -621,7 +617,6 @@ test("components_unittests") {
       "//components/commerce/ios/browser:unit_tests",
       "//components/contextual_search/internal/ios:unit_tests",
       "//components/crash/core/app:unit_tests",
-      "//components/dom_distiller/ios:unit_tests",
       "//components/feed/core/v2/public/ios:feed_ios_unit_tests",
       "//components/image_fetcher/ios:unit_tests",
       "//components/language/ios/browser:unit_tests",
@@ -636,6 +631,7 @@ test("components_unittests") {
       "//components/signin/public/identity_manager/objc:unit_tests",
       "//components/translate/ios/browser:unit_tests",
       "//components/ukm/ios:unit_tests",
+      "//components/web_distiller/ios:unit_tests",
       "//components/webauthn/ios:unit_tests",
     ]
     if (use_blink) {
@@ -674,7 +670,6 @@ test("components_unittests") {
         "//components/crash/content/browser:unit_tests",
         "//components/crash/core/app:unit_tests",
         "//components/enterprise/content:unit_tests",
-        "//components/history_embeddings/content:unit_tests",
         "//components/page_content_annotations/content:unit_tests",
       ]
     }
@@ -729,6 +724,7 @@ test("components_unittests") {
       "//components/one_time_tokens/android/backend/sms:unit_tests",
       "//components/paint_preview/browser/android:java",
       "//components/paint_preview/player/android:unit_tests",
+      "//components/password_manager/core/browser/ode:java",
       "//components/payments/content/android",
       "//components/payments/content/android/spc:browser_binding_java",
       "//components/payments/content/android/ui",
@@ -738,6 +734,7 @@ test("components_unittests") {
       "//components/saved_tab_groups/internal:native_java_unittests_java",
       "//components/search_engines/android:java",
       "//components/search_engines/android:test_utils_java",
+      "//components/security_interstitials/content/android:java",
       "//components/security_state/content/android:unit_tests",
       "//components/sensitive_content:unit_tests",
       "//components/signin/core/browser",
@@ -849,6 +846,12 @@ test("components_unittests") {
     deps += [ "//components/services/font_data:unit_tests" ]
   }
 
+  # Private Insights (and the FCP client it links) is only used by Chrome for
+  # iOS, not tvOS.
+  if (is_ios && target_platform == "iphoneos") {
+    deps += [ "//components/private_insights:unit_tests" ]
+  }
+
   if (is_win) {
     deps += [ "//components/winhttp:unit_tests" ]
   }
@@ -874,7 +877,7 @@ test("components_unittests") {
       "//components/safe_browsing/content/browser:unit_tests",
       "//components/safe_browsing/content/browser/download:unittests",
       "//components/safe_browsing/content/browser/notification_content_detection:unittests",
-      "//components/safe_browsing/content/common:file_type_policies_unittest",
+      "//components/safe_browsing/content/common/file_type_policies:file_type_policies_unittest",
       "//components/safe_browsing/core/browser:intelligent_scan_delegate_unittest",
       "//components/safe_browsing/core/browser:referring_app_info_unittest",
       "//components/safe_browsing/core/browser:safe_browsing_hats_delegate_unittest",
@@ -900,7 +903,7 @@ test("components_unittests") {
       "//components/safe_browsing/content/browser/password_protection:password_protection_unittest",
       "//components/safe_browsing/content/browser/triggers:unit_tests",
       "//components/safe_browsing/content/browser/web_ui:unit_tests",
-      "//components/safe_browsing/content/common:file_type_policies_policy_util_unittest",
+      "//components/safe_browsing/content/common/file_type_policies:file_type_policies_policy_util_unittest",
     ]
   }
 
@@ -912,6 +915,7 @@ test("components_unittests") {
       "//components/safe_browsing/core/browser:ping_manager_unittest",
       "//components/safe_browsing/core/browser:user_population_unittest",
       "//components/safe_browsing/core/browser:verdict_cache_manager_unittest",
+      "//components/safe_browsing/core/browser/client_side_detection:unit_tests",
       "//components/safe_browsing/core/browser/db:sb_test_util",
       "//components/safe_browsing/core/browser/db:unit_tests_local_db",
       "//components/safe_browsing/core/browser/password_protection:unit_tests",
@@ -976,7 +980,6 @@ test("components_unittests") {
       "//components/component_updater:unit_tests",
       "//components/component_updater/installer_policies:unit_tests",
       "//components/crash/core/app:unit_tests",
-      "//components/dom_distiller/ios:unit_tests",
       "//components/embedder_support:unit_tests",
       "//components/feed/core/v2/public/ios:feed_ios_unit_tests",
       "//components/history_clusters/core:unit_tests",
@@ -1003,6 +1006,7 @@ test("components_unittests") {
       "//components/translate/ios/browser:unit_tests",
       "//components/ukm/ios:unit_tests",
       "//components/user_data_importer/utility:unit_tests",
+      "//components/web_distiller/ios:unit_tests",
       "//components/webauthn/ios:unit_tests",
     ]
   }
@@ -1130,23 +1134,23 @@ if (use_blink) {
       "browsing_data/content/local_storage_helper_browsertest.cc",
       "content_settings/renderer/content_settings_agent_impl_browsertest.cc",
       "continuous_search/renderer/search_result_extractor_browsertest.cc",
-      "dom_distiller/content/browser/distillable_page_utils_browsertest.cc",
-      "dom_distiller/content/browser/distiller_page_web_contents_browsertest.cc",
-      "dom_distiller/content/browser/test/distilled_page_js_browsertest.cc",
-      "dom_distiller/content/browser/test/dom_distiller_js_browsertest.cc",
-      "dom_distiller/content/browser/test/test_util.cc",
-      "dom_distiller/content/browser/test/test_util.h",
-      "dom_distiller/content/browser/test/viewer_js_browsertest.cc",
       "optimization_guide/content/browser/page_content_image_extractor_browsertest.cc",
       "optimization_guide/content/browser/page_content_metadata_observer_browsertest.cc",
       "optimization_guide/content/browser/page_content_proto_provider_browsertest.cc",
       "optimization_guide/content/renderer/page_text_agent_browsertest.cc",
       "page_content_annotations/content/browser/page_settled_monitor_browsertest.cc",
+      "page_content_annotations/content/browser/script_tools_ready_waiter_browsertest.cc",
       "page_content_annotations/content/renderer/paint_stability_monitor_browsertest.cc",
       "paint_preview/renderer/paint_preview_recorder_browsertest.cc",
       "password_manager/content/browser/bad_message_browsertest.cc",
       "ukm/content/source_url_recorder_browsertest.cc",
       "url_rewrite/browser/url_request_rewrite_rules_manager_browsertest.cc",
+      "web_distiller/content/browser/distillable_page_utils_browsertest.cc",
+      "web_distiller/content/browser/distiller_page_web_contents_browsertest.cc",
+      "web_distiller/content/browser/test/distilled_page_js_browsertest.cc",
+      "web_distiller/content/browser/test/test_util.cc",
+      "web_distiller/content/browser/test/test_util.h",
+      "web_distiller/content/browser/test/viewer_js_browsertest.cc",
     ]
 
     if (is_android && target_cpu == "arm64") {
@@ -1157,11 +1161,10 @@ if (use_blink) {
       "$root_out_dir/components_tests_resources.pak",
       "$root_out_dir/content_shell.pak",
       "test/data/",
-      "dom_distiller/core/javascript/",
       "security_state/content/testdata/",
+      "web_distiller/core/javascript/",
       "//content/test/data/",
       "//third_party/node/node_modules/chai",
-      "//third_party/dom_distiller_js/dist/test/data/",
       "//third_party/node/node_modules/mocha/mocha.js",
     ]
 
@@ -1181,9 +1184,6 @@ if (use_blink) {
       "//components/continuous_search/common/public/mojom",
       "//components/continuous_search/renderer",
       "//components/custom_handlers:browser_tests",
-      "//components/dom_distiller/content/browser",
-      "//components/dom_distiller/core",
-      "//components/dom_distiller/core:test_support",
       "//components/error_page/content/browser:browser_tests",
       "//components/facilitated_payments/content/renderer:browser_tests",
       "//components/input:browser_tests",
@@ -1212,6 +1212,9 @@ if (use_blink) {
       "//components/ukm/content",
       "//components/url_rewrite/browser",
       "//components/wallet/content/renderer:browser_tests",
+      "//components/web_distiller/content/browser",
+      "//components/web_distiller/core",
+      "//components/web_distiller/core:test_support",
       "//content/public/browser",
       "//content/shell:content_shell_lib",
       "//content/test:browsertest_support",
@@ -1252,9 +1255,9 @@ if (use_blink) {
       bundle_deps = [
         ":components_tests_distiller_bundle_data",
         ":components_tests_pak_bundle_data",
-        "test:dom_distiller_test_bundle_data",
         "test:surface_embed_test_bundle_data",
         "test:url_rewrite_test_bundle_data",
+        "test:web_distiller_test_bundle_data",
         "//content/test:content_test_bundle_data",
         "//testing/buildbot/filters:components_browsertests_use_blink_filters_bundle_data",
       ]
@@ -1456,6 +1459,7 @@ if (is_android) {
       "//components/autofill/android:main_autofill_junit_tests",
       "//components/autofill/android:payments_autofill_junit_tests",
       "//components/background_task_scheduler:components_background_task_scheduler_junit_tests",
+      "//components/browser_ui/adaptive_ui/android:junit",
       "//components/browser_ui/bottomsheet/android/internal:junit_tests",
       "//components/browser_ui/client_certificate/android:junit",
       "//components/browser_ui/contacts_picker/android:junit",
@@ -1474,6 +1478,7 @@ if (is_android) {
       "//components/crash/android:junit",
       "//components/credential_management/android:junit_tests",
       "//components/data_sharing/internal:data_sharing_junit_tests",
+      "//components/device_signals/core/browser/android:junit",
       "//components/download/internal/common:junit",
       "//components/download/network:junit",
       "//components/embedder_support/android:components_embedder_support_junit_tests",
@@ -1493,6 +1498,7 @@ if (is_android) {
       "//components/omnibox/browser:junit",
       "//components/one_time_tokens/android/backend/common:junit",
       "//components/optimization_guide/content/browser/android:junit",
+      "//components/password_manager/core/browser/ode:junit",
       "//components/payments/content/android:junit",
       "//components/payments/content/android/spc:junit",
       "//components/permissions/android:components_permissions_junit_tests",
@@ -1505,6 +1511,7 @@ if (is_android) {
       "//components/spellcheck/browser/android:components_spellcheck_junit_tests",
       "//components/stylus_handwriting/android:stylus_handwriting_junit_tests",
       "//components/subresource_filter/android:junit",
+      "//components/supervised_user/android:junit",
       "//components/thin_webview/internal:junit",
       "//components/ukm/android:ukm_junit_tests",
       "//components/variations/android:components_variations_junit_tests",

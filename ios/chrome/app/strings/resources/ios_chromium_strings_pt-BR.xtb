@@ -159,7 +159,7 @@ Seus dados são criptografados com a senha longa. Digite-a para usar e salvar os
 <translation id="420541179527342563">Desative o modo de Bloqueio total no Chromium para desativá-lo no seu iPad.</translation>
 <translation id="4272892696084633551">Ajude a melhorar os recursos e o desempenho do Chromium</translation>
 <translation id="4302397443352897529">Configurações do Chromium</translation>
-<translation id="4304713468139749426">Gerenciador de Senhas</translation>
+<translation id="4304713468139749426">Gerenciador de senhas</translation>
 <translation id="4408912345039114853">Realizar a Confirmação de segurança do Chromium</translation>
 <translation id="4432744876818348753">Faça login para aproveitar o Chromium ao máximo.</translation>
 <translation id="4445228361214254027">Sua organização desativou a capacidade de usar e salvar dados do Chromium na Conta do Google. Novos favoritos, senhas e outros itens serão salvos apenas neste dispositivo.</translation>
@@ -195,6 +195,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Chrom
 <translation id="5124429847818367226">Agora você pode usar o Chromium sempre que navegar ou tocar em links em mensagens, documentos e outros apps.</translation>
 <translation id="5131565040785979529">Sua organização, <ph name="DOMAIN" />, gerencia a conta em que você fez login e como o Chromium é usado.</translation>
 <translation id="5134464247000681876">Abrir links do Gmail, Maps, YouTube e outros apps no Chromium</translation>
+<translation id="5190583032791290546">Receba dicas do Chromium</translation>
 <translation id="5203244847421322551">Salvar e preencher automaticamente senhas no Chromium</translation>
 <translation id="5224391634244552924">Nenhuma senha salva. O Chromium poderá verificar suas senhas quando elas forem salvas.</translation>
 <translation id="5259423875997548710">Pesquise recursos visuais no Chromium.</translation>
@@ -337,6 +338,7 @@ Só uma pessoa com sua senha longa pode ler seus dados criptografados. Essa senh
 <translation id="8013573822802650211">Para acessar suas guias em qualquer lugar onde você usar o Chromium, faça login em todos os seus dispositivos</translation>
 <translation id="8014091604604659473">A conta foi desconectada do Chromium</translation>
 <translation id="8104697640054703121">Aproveite a segurança mais avançada do Chromium em sites perigosos</translation>
+<translation id="8105840573057009683">O Chromium precisa da permissão de localização para este site</translation>
 <translation id="8119542592987737574">Acesse o Chromium com mais rapidez no Dock da tela inicial do iPhone.</translation>
 <translation id="8119553494985516751">Abrir links mais rápido definindo o Chromium como padrão</translation>
 <translation id="8164086860209325020">Acesse as Configurações do Chromium</translation>

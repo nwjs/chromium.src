@@ -93,10 +93,17 @@ class CORE_EXPORT CSSAnimations final {
   static void CalculateTimelineUpdate(CSSAnimationUpdate&,
                                       Element& animating_element,
                                       const ComputedStyleBuilder&);
+  // Sets NeedsNamedTriggerUpdate() on the update if the triggers declared by
+  // trigger-instantiating properties (e.g. timeline-trigger) don't match the
+  // triggers |animating_element| currently has. See UpdateNamedTriggers().
+  static void CalculateNamedTriggerUpdate(CSSAnimationUpdate&,
+                                          Element& animating_element,
+                                          const ComputedStyleBuilder&);
   static void CalculateAnimationUpdate(CSSAnimationUpdate&,
                                        Element& animating_element,
                                        Element&,
                                        const ComputedStyleBuilder&,
+                                       const ComputedStyle* old_style,
                                        const ComputedStyle* parent_style,
                                        StyleResolver*,
                                        bool can_trigger_animations);
@@ -105,6 +112,7 @@ class CORE_EXPORT CSSAnimations final {
       Element& animating_element,
       Element&,
       const ComputedStyle&,
+      const ComputedStyle* old_style,
       const ComputedStyle* parent_style,
       bool was_viewport_changed,
       bool force_update);
@@ -168,7 +176,7 @@ class CORE_EXPORT CSSAnimations final {
            pending_update_.IsEmpty();
   }
   bool HasTimelines() const { return !timeline_data_.IsEmpty(); }
-  void Cancel();
+  void Cancel(const Document&);
 
   void Trace(Visitor*) const;
 

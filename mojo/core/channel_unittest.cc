@@ -4,6 +4,8 @@
 
 #include "mojo/core/channel.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <optional>
 #include <tuple>
@@ -35,7 +37,13 @@
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
 
+#include "base/process/current_process.h"
+#include "base/process/current_process_test.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
+#include "base/test/test_future.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/win/scoped_handle.h"
 #endif
 
@@ -105,6 +113,164 @@ class MockChannelDelegate : public Channel::Delegate {
  private:
   base::HeapArray<char> payload_;
 };
+
+#if BUILDFLAG(IS_WIN)
+constexpr char kPeakOpenChannelsHistogram[] =
+    "Stability.Mojo.Channel.Win.PeakOpenChannels.Renderer";
+
+class ChannelWinOpenChannelsMetricsTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    base::CurrentProcess::GetInstance().SetProcessType(
+        base::CurrentProcessType::PROCESS_RENDERER);
+    ASSERT_TRUE(io_thread_.StartWithOptions(
+        base::Thread::Options(base::MessagePumpType::IO, 0)));
+  }
+
+  void TearDown() override {
+    RemoveChannels(channels_.size());
+    io_thread_.Stop();
+    base::CurrentProcess::GetInstance().SetProcessType(original_process_type_);
+  }
+
+  void FlushIO(scoped_refptr<base::SingleThreadTaskRunner> runner) {
+    base::test::TestFuture<void> future;
+    ASSERT_TRUE(runner->PostTask(FROM_HERE, future.GetSequenceBoundCallback()));
+    ASSERT_TRUE(future.Wait());
+  }
+
+  void AddChannels(size_t count,
+                   scoped_refptr<base::SingleThreadTaskRunner> runner) {
+    for (size_t i = 0; i < count; ++i) {
+      PlatformChannel pipe;
+      channels_.push_back(
+          Channel::Create(nullptr, ConnectionParams(pipe.TakeLocalEndpoint()),
+                          Channel::HandlePolicy::kAcceptHandles, runner));
+      peers_.push_back(pipe.TakeRemoteEndpoint());
+      channels_.back()->Start();
+    }
+    FlushIO(std::move(runner));
+  }
+
+  void RemoveChannels(size_t count) {
+    std::vector<scoped_refptr<Channel>> removed;
+    for (size_t i = 0; i < count; ++i) {
+      removed.push_back(std::move(channels_.back()));
+      channels_.pop_back();
+      removed.back()->ShutDown();
+    }
+    WaitForCompletions(removed);
+  }
+
+  void WaitForCompletions(const std::vector<scoped_refptr<Channel>>& channels) {
+    // Native completions on the I/O threads do not wake this test's run loop.
+    base::RepeatingTimer wakeup;
+    wakeup.Start(FROM_HERE, base::Milliseconds(1), base::DoNothing());
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return std::ranges::all_of(
+          channels, [](const auto& channel) { return channel->HasOneRef(); });
+    }));
+  }
+
+  const base::CurrentProcessType original_process_type_ =
+      base::test::CurrentProcessForTest::GetType();
+  base::test::SingleThreadTaskEnvironment task_environment_;
+  base::Thread io_thread_{"Open channel metrics"};
+  base::HistogramTester histograms_;
+  std::vector<scoped_refptr<Channel>> channels_;
+  std::vector<PlatformChannelEndpoint> peers_;
+};
+
+TEST_F(ChannelWinOpenChannelsMetricsTest, CountsConcurrencyRatherThanChurn) {
+  AddChannels(32, io_thread_.task_runner());
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 1, 1);
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 31, 1);
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 32, 1);
+  histograms_.ExpectTotalCount(kPeakOpenChannelsHistogram, 32);
+
+  RemoveChannels(16);
+  AddChannels(16, io_thread_.task_runner());
+  histograms_.ExpectTotalCount(kPeakOpenChannelsHistogram, 32);
+
+  AddChannels(1, io_thread_.task_runner());
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 33, 1);
+  histograms_.ExpectTotalCount(kPeakOpenChannelsHistogram, 33);
+}
+
+TEST_F(ChannelWinOpenChannelsMetricsTest, ReadFailureCountsUntilHandleCloses) {
+  PlatformChannelEndpoint endpoint;
+  {
+    PlatformChannel pipe;
+    endpoint = pipe.TakeLocalEndpoint();
+  }
+  channels_.push_back(Channel::Create(
+      nullptr, ConnectionParams(std::move(endpoint)),
+      Channel::HandlePolicy::kAcceptHandles, io_thread_.task_runner()));
+  channels_.back()->Start();
+  FlushIO(io_thread_.task_runner());
+  histograms_.ExpectUniqueSample(kPeakOpenChannelsHistogram, 1, 1);
+
+  RemoveChannels(1);
+  AddChannels(1, io_thread_.task_runner());
+  histograms_.ExpectUniqueSample(kPeakOpenChannelsHistogram, 1, 1);
+}
+
+TEST_F(ChannelWinOpenChannelsMetricsTest,
+       ShutdownReleasesCountBeforeObjectDestruction) {
+  AddChannels(1, io_thread_.task_runner());
+  auto closed_channels = std::move(channels_);
+  channels_.clear();
+  closed_channels.front()->ShutDown();
+  FlushIO(io_thread_.task_runner());
+
+  AddChannels(1, io_thread_.task_runner());
+  histograms_.ExpectUniqueSample(kPeakOpenChannelsHistogram, 1, 1);
+  WaitForCompletions(closed_channels);
+}
+
+TEST_F(ChannelWinOpenChannelsMetricsTest, CountsIOThreadsIndependently) {
+  base::Thread other_thread("Other open channels");
+  ASSERT_TRUE(other_thread.StartWithOptions(
+      base::Thread::Options(base::MessagePumpType::IO, 0)));
+  AddChannels(16, io_thread_.task_runner());
+  AddChannels(16, other_thread.task_runner());
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 1, 2);
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 16, 2);
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 32, 0);
+  histograms_.ExpectTotalCount(kPeakOpenChannelsHistogram, 32);
+  RemoveChannels(channels_.size());
+}
+
+TEST_F(ChannelWinOpenChannelsMetricsTest, RecordsOverflowOnlyOnce) {
+  AddChannels(105, io_thread_.task_runner());
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 100, 1);
+  histograms_.ExpectBucketCount(kPeakOpenChannelsHistogram, 101, 1);
+  histograms_.ExpectTotalCount(kPeakOpenChannelsHistogram, 101);
+}
+
+class ChannelWinOpenChannelsMetricsProcessTest
+    : public ChannelWinOpenChannelsMetricsTest,
+      public testing::WithParamInterface<base::CurrentProcessType> {};
+
+TEST_P(ChannelWinOpenChannelsMetricsProcessTest, RecordsOnlyRenderers) {
+  base::CurrentProcess::GetInstance().SetProcessType(GetParam());
+  AddChannels(2, io_thread_.task_runner());
+  const bool is_renderer =
+      GetParam() == base::CurrentProcessType::PROCESS_RENDERER ||
+      GetParam() == base::CurrentProcessType::PROCESS_RENDERER_EXTENSION ||
+      GetParam() == base::CurrentProcessType::PROCESS_RENDERER_TOP_WEBUI;
+  histograms_.ExpectTotalCount(kPeakOpenChannelsHistogram, is_renderer ? 2 : 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ProcessType,
+    ChannelWinOpenChannelsMetricsProcessTest,
+    testing::Values(base::CurrentProcessType::PROCESS_RENDERER,
+                    base::CurrentProcessType::PROCESS_RENDERER_EXTENSION,
+                    base::CurrentProcessType::PROCESS_RENDERER_TOP_WEBUI,
+                    base::CurrentProcessType::PROCESS_BROWSER,
+                    base::CurrentProcessType::PROCESS_UTILITY));
+#endif  // BUILDFLAG(IS_WIN)
 
 Channel::MessagePtr CreateDefaultMessage(bool legacy_message) {
   const size_t payload_size = 100;
@@ -720,6 +886,88 @@ TEST(ChannelWinTest, IgnoresIOCompletionsItDidNotStart) {
   sender->ShutDown();
   EXPECT_TRUE(base::test::RunUntil(
       [&] { return receiver->HasOneRef() && sender->HasOneRef(); }));
+}
+
+// Tests that a completion for I/O that a destroyed ChannelWin did not start,
+// with an OVERLAPPED that is already freed, is ignored.
+TEST(ChannelWinTest, IgnoresIOCompletionsAfterDestruction) {
+  base::test::SingleThreadTaskEnvironment task_environment(
+      base::test::TaskEnvironment::MainThreadType::IO);
+  PlatformChannel platform_channel;
+  PlatformChannelEndpoint receiver_endpoint =
+      platform_channel.TakeLocalEndpoint();
+  PlatformChannelEndpoint other_endpoint = receiver_endpoint.Clone();
+  ASSERT_TRUE(other_endpoint.is_valid());
+
+  CallbackChannelDelegate receiver_delegate;
+  scoped_refptr<Channel> receiver = Channel::Create(
+      &receiver_delegate, ConnectionParams(std::move(receiver_endpoint)),
+      Channel::HandlePolicy::kAcceptHandles,
+      base::SingleThreadTaskRunner::GetCurrentDefault());
+  receiver->Start();
+
+  // A message on a second channel is used below to tell when the pump has
+  // dequeued the stale completion. Set all of that up now, before freeing the
+  // memory that the stale completion refers to. If that memory were reused in
+  // the meantime, mishandling the completion could go unnoticed: a ChannelWin
+  // created after `receiver` is destroyed, for instance, could take its place
+  // and receive the completion instead.
+  PlatformChannel second_platform_channel;
+  CallbackChannelDelegate second_receiver_delegate;
+  scoped_refptr<Channel> second_receiver = Channel::Create(
+      &second_receiver_delegate,
+      ConnectionParams(second_platform_channel.TakeLocalEndpoint()),
+      Channel::HandlePolicy::kAcceptHandles,
+      base::SingleThreadTaskRunner::GetCurrentDefault());
+  second_receiver->Start();
+
+  MockChannelDelegate second_sender_delegate;
+  scoped_refptr<Channel> second_sender = Channel::Create(
+      &second_sender_delegate,
+      ConnectionParams(second_platform_channel.TakeRemoteEndpoint()),
+      Channel::HandlePolicy::kAcceptHandles,
+      base::SingleThreadTaskRunner::GetCurrentDefault());
+  second_sender->Start();
+
+  Channel::MessagePtr message = Channel::Message::CreateMessage(0, 0);
+  base::RunLoop drain_loop;
+  second_receiver_delegate.set_on_message(drain_loop.QuitClosure());
+
+  // Let the channels register their handles and start reading.
+  base::RunLoop start_loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, start_loop.QuitClosure());
+  start_loop.Run();
+
+  receiver->ShutDown();
+  ASSERT_TRUE(base::test::RunUntil([&] { return receiver->HasOneRef(); }));
+  receiver.reset();
+
+  // `other_endpoint` keeps the pipe's file object and its completion key alive.
+  // Queue a completion on it, then free the OVERLAPPED before the pump sees it,
+  // as if it were an address in another process. The padding gives the
+  // allocation an unusual size, to make it unlikely that its memory is reused
+  // before then.
+  struct PaddedOverlapped {
+    OVERLAPPED overlapped = {};
+    std::array<char, 1200> padding = {};
+  };
+  auto padded_overlapped = std::make_unique<PaddedOverlapped>();
+  ASSERT_NO_FATAL_FAILURE(
+      StartAndCancelRead(other_endpoint.platform_handle().GetHandle().get(),
+                         padded_overlapped->overlapped));
+  padded_overlapped.reset();
+
+  // The completion port is FIFO, so once the message arrives, the pump has
+  // dequeued the stale completion.
+  second_sender->Write(std::move(message));
+  drain_loop.Run();
+
+  second_receiver->ShutDown();
+  second_sender->ShutDown();
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return second_receiver->HasOneRef() && second_sender->HasOneRef();
+  }));
 }
 #endif  // BUILDFLAG(IS_WIN)
 

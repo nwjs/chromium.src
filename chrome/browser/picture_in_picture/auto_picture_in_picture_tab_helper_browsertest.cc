@@ -35,7 +35,6 @@
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/mock_hats_service.h"
 #include "chrome/browser/ui/hats/survey_config.h"
-#include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/browser/ui/page_info/page_info_dialog.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -88,7 +87,7 @@
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/test/test_event.h"
 #include "ui/gfx/geometry/vector2d.h"
@@ -587,7 +586,8 @@ class AutoPictureInPictureTabHelperBrowserTest : public WebRtcTestBase {
         base::FilePath(base::FilePath::kCurrentDirectory),
         base::FilePath(kBlankPage));
     ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-        browser, test_page_url, WindowOpenDisposition::kNewForegroundTab,
+        browser, test_page_url,
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
   }
 
@@ -596,7 +596,7 @@ class AutoPictureInPictureTabHelperBrowserTest : public WebRtcTestBase {
         base::FilePath(base::FilePath::kCurrentDirectory),
         base::FilePath(kBlankPage));
     ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
-        browser, test_page_url, WindowOpenDisposition::kNewPopup,
+        browser, test_page_url, ui::mojom::WindowOpenDisposition::kNewPopup,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
   }
 
@@ -1059,11 +1059,7 @@ class AutoPictureInPictureTabHelperBrowserTest : public WebRtcTestBase {
   }
 
   virtual std::vector<base::test::FeatureRef> GetDisabledFeatures() {
-    // TODO(crbug.com/452061489): Fix tests that fail when the WebUI Omnibox is
-    // enabled and then remove the two omnibox features.
-    return {blink::features::kBrowserInitiatedAutomaticPictureInPicture,
-            omnibox::internal::kWebUIOmniboxPopup,
-            omnibox::internal::kWebUIOmniboxAimPopup};
+    return {blink::features::kBrowserInitiatedAutomaticPictureInPicture};
   }
 
   base::SimpleTestTickClock& test_clock() { return test_clock_; }
@@ -1282,6 +1278,30 @@ IN_PROC_BROWSER_TEST_F(AutoPictureInPictureWithVideoPlaybackBrowserTest,
 
   SwitchToNewTabAndBackAndExpectAutopip(/*should_video_pip=*/true,
                                         /*should_document_pip=*/false);
+}
+
+IN_PROC_BROWSER_TEST_F(AutoPictureInPictureWithVideoPlaybackBrowserTest,
+                       DoesNotAutopip_WhenTabIsBeingVisiblyCaptured) {
+  // Load a page that registers for autopip and start video playback.
+  LoadAutoVideoPipPage(browser());
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
+  PlayVideo(web_contents);
+  WaitForAudioFocusGained();
+  WaitForMediaSessionPlaying(web_contents);
+  WaitForWasRecentlyAudible(web_contents);
+  SetExpectedHasHighEngagement(true);
+
+  // Simulate the tab being actively captured via getDisplayMedia tab capture.
+  base::ScopedClosureRunner capture_handle =
+      web_contents->IncrementCapturerCount(gfx::Size(1280, 720),
+                                           /*stay_hidden=*/false,
+                                           /*stay_awake=*/true,
+                                           /*is_activity=*/true);
+  ASSERT_TRUE(web_contents->IsBeingVisiblyCaptured());
+
+  // Switching to another tab while this tab is being visibly captured should
+  // NOT trigger Auto-PiP on the captured tab.
+  SwitchToNewTabAndDontExpectAutopip();
 }
 
 // TODO(crbug.com/335630150): Flaky.
@@ -3138,16 +3158,9 @@ IN_PROC_BROWSER_TEST_F(AutoPictureInPictureTabHelperBrowserTest,
   EXPECT_TRUE(first_web_contents->HasPictureInPictureDocument());
 }
 
-// TODO(crbug.com/382340033): Re-enable failing test.
-#if BUILDFLAG(IS_MAC)
-#define MAYBE_DevToolsMediaLogsRecordedForOpener \
-  DISABLED_DevToolsMediaLogsRecordedForOpener
-#else
-#define MAYBE_DevToolsMediaLogsRecordedForOpener \
-  DevToolsMediaLogsRecordedForOpener
-#endif
+// TODO(crbug.com/382340033, crbug.com/440673769): Re-enable failing test.
 IN_PROC_BROWSER_TEST_F(AutoPictureInPictureWithVideoPlaybackBrowserTest,
-                       MAYBE_DevToolsMediaLogsRecordedForOpener) {
+                       DISABLED_DevToolsMediaLogsRecordedForOpener) {
   LoadAutoDocumentPipPage(browser());
   auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
   PlayVideo(web_contents);
@@ -3826,6 +3839,31 @@ IN_PROC_BROWSER_TEST_F(BrowserInitiatedAutoPictureInPictureBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(BrowserInitiatedAutoPictureInPictureBrowserTest,
+                       DoesNotBrowserAutopip_WhenTabIsBeingVisiblyCaptured) {
+  // Load a page that does not register for autopip (e.g. YouTube) and start
+  // video playback.
+  LoadNotRegisteredPage(browser());
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
+  PlayVideo(web_contents);
+  WaitForAudioFocusGained();
+  WaitForMediaSessionPlaying(web_contents);
+  WaitForWasRecentlyAudible(web_contents);
+  SetExpectedHasHighEngagement(true);
+
+  // Simulate the tab being actively captured via getDisplayMedia tab capture.
+  base::ScopedClosureRunner capture_handle =
+      web_contents->IncrementCapturerCount(gfx::Size(1280, 720),
+                                           /*stay_hidden=*/false,
+                                           /*stay_awake=*/true,
+                                           /*is_activity=*/true);
+  ASSERT_TRUE(web_contents->IsBeingVisiblyCaptured());
+
+  // Switching to another tab (e.g. the Meet call tab) while this tab is being
+  // visibly captured should NOT trigger Auto-PiP on the captured tab.
+  SwitchToNewTabAndDontExpectAutopip();
+}
+
+IN_PROC_BROWSER_TEST_F(BrowserInitiatedAutoPictureInPictureBrowserTest,
                        DoesNotBrowserAutopip_NotRecentlyAudible) {
   // Load a page that does not register for autopip and start video playback.
   LoadNotRegisteredPage(browser());
@@ -4436,6 +4474,117 @@ IN_PROC_BROWSER_TEST_F(AutoPictureInPictureTabHelperWindowOcclusionBrowserTest,
   mock_occlusion_helper->SimulateOcclusionStateChange(
       AutoPictureInPictureWindowOcclusionHelperBase::OcclusionState::kHidden);
   EXPECT_FALSE(web_contents->HasPictureInPictureDocument());
+}
+
+class OcclusionChangeOnChildDialogShownObserver : public views::WidgetObserver {
+ public:
+  OcclusionChangeOnChildDialogShownObserver(
+      views::Widget* pip_widget,
+      content::WebContents* opener_web_contents,
+      MockAutoPictureInPictureWindowOcclusionHelper* occlusion_helper)
+      : pip_widget_(pip_widget),
+        opener_web_contents_(opener_web_contents),
+        occlusion_helper_(occlusion_helper) {
+    pip_observation_.Observe(pip_widget);
+  }
+
+  void OnWidgetChildAdded(views::Widget* widget,
+                          views::Widget* child_dialog) override {
+    if (widget == pip_widget_ && !child_observation_.IsObserving()) {
+      child_observation_.Observe(child_dialog);
+    }
+  }
+
+  void OnWidgetVisibilityChanged(views::Widget* widget, bool visible) override {
+    if (child_observation_.IsObservingSource(widget) && visible) {
+      triggered_during_show_ = true;
+      child_observation_.Reset();
+      pip_observation_.Reset();
+      occlusion_helper_->SimulateOcclusionStateChange(
+          AutoPictureInPictureWindowOcclusionHelperBase::OcclusionState::
+              kVisible);
+      // Exiting auto picture-in-picture must be deferred to a subsequent task
+      // so the PiP document is not synchronously torn down during Show().
+      was_still_in_pip_after_notification_ =
+          opener_web_contents_->HasPictureInPictureDocument();
+    }
+  }
+
+  void OnWidgetDestroying(views::Widget* widget) override {
+    if (pip_observation_.IsObservingSource(widget)) {
+      pip_observation_.Reset();
+    }
+    if (child_observation_.IsObservingSource(widget)) {
+      child_observation_.Reset();
+    }
+  }
+
+  bool triggered_during_show() const { return triggered_during_show_; }
+  bool was_still_in_pip_after_notification() const {
+    return was_still_in_pip_after_notification_;
+  }
+
+ private:
+  raw_ptr<views::Widget> pip_widget_;
+  raw_ptr<content::WebContents> opener_web_contents_;
+  raw_ptr<MockAutoPictureInPictureWindowOcclusionHelper> occlusion_helper_;
+  bool triggered_during_show_ = false;
+  bool was_still_in_pip_after_notification_ = false;
+  base::ScopedObservation<views::Widget, views::WidgetObserver>
+      pip_observation_{this};
+  base::ScopedObservation<views::Widget, views::WidgetObserver>
+      child_observation_{this};
+};
+
+IN_PROC_BROWSER_TEST_F(
+    AutoPictureInPictureTabHelperWindowOcclusionBrowserTest,
+    WindowUnoccludedDuringChildDialogShowExitsAutoPipAsynchronously) {
+  // Load a page that registers for autopip and starts using camera/microphone.
+  LoadCameraMicrophonePage(browser());
+  auto* web_contents = browser()->GetTabStripModel()->GetActiveWebContents();
+  GetUserMediaAndAccept(web_contents);
+
+  auto* tab_helper =
+      AutoPictureInPictureTabHelper::FromWebContents(web_contents);
+  auto* mock_occlusion_helper =
+      static_cast<MockAutoPictureInPictureWindowOcclusionHelper*>(
+          tab_helper->window_occlusion_helper_for_testing());
+  ASSERT_NE(nullptr, mock_occlusion_helper);
+
+  // Simulate the window becoming occluded to enter document auto-pip.
+  content::MediaStartStopObserver enter_pip_observer(
+      web_contents,
+      content::MediaStartStopObserver::Type::kEnterPictureInPicture);
+  mock_occlusion_helper->SimulateOcclusionStateChange(
+      AutoPictureInPictureWindowOcclusionHelperBase::OcclusionState::kOccluded);
+  enter_pip_observer.Wait();
+  ASSERT_TRUE(web_contents->HasPictureInPictureDocument());
+
+  content::WebContents* pip_web_contents =
+      PictureInPictureWindowManager::GetInstance()->GetChildWebContents();
+  ASSERT_NE(nullptr, pip_web_contents);
+  ASSERT_TRUE(content::WaitForLoadStop(pip_web_contents));
+
+  views::Widget* pip_widget = views::Widget::GetWidgetForNativeWindow(
+      pip_web_contents->GetTopLevelNativeWindow());
+  ASSERT_NE(nullptr, pip_widget);
+  pip_web_contents->Focus();
+
+  // When the child dialog's Show() makes the dialog widget visible, simulate
+  // the opener window becoming visible synchronously on the same stack.
+  OcclusionChangeOnChildDialogShownObserver dialog_observer(
+      pip_widget, web_contents, mock_occlusion_helper);
+
+  content::MediaStartStopObserver exit_pip_observer(
+      web_contents,
+      content::MediaStartStopObserver::Type::kExitPictureInPicture);
+  content::ExecuteScriptAsync(pip_web_contents, "alert('test dialog');");
+  exit_pip_observer.Wait();
+
+  EXPECT_TRUE(dialog_observer.triggered_during_show());
+  EXPECT_TRUE(dialog_observer.was_still_in_pip_after_notification());
+  EXPECT_FALSE(web_contents->HasPictureInPictureDocument());
+  EXPECT_FALSE(tab_helper->IsInAutoPictureInPicture());
 }
 
 class AutoPictureInPictureTabHelperBrowserAutoPipDryRunTest

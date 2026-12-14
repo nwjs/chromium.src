@@ -57,7 +57,7 @@ String GetRawDirectiveForMessage(
 String GetSha256String(const String& content) {
   DigestValue digest;
   StringUtf8Adaptor utf8_content(content);
-  bool digest_success = ComputeDigest(kHashAlgorithmSha256,
+  bool digest_success = ComputeDigest(HashAlgorithm::kSha256,
                                       base::as_byte_span(utf8_content), digest);
   if (!digest_success) {
     return "sha256-...";
@@ -129,7 +129,6 @@ CSPOperativeDirective OperativeDirective(
 void ReportViolation(
     const network::mojom::blink::ContentSecurityPolicy& csp,
     ContentSecurityPolicy* policy,
-    const String& directive_text,
     CSPDirectiveName effective_type,
     const String& console_message,
     const KURL& blocked_url,
@@ -146,24 +145,17 @@ void ReportViolation(
                   ? " The policy is report-only, so the violation has been "
                     "logged but no further action has been taken."
                   : " The action has been blocked."});
-  auto error_level = CSPDirectiveListIsReportOnly(csp)
-                         ? mojom::blink::ConsoleMessageLevel::kInfo
-                         : mojom::blink::ConsoleMessageLevel::kError;
-  policy->LogToConsole(MakeGarbageCollected<ConsoleMessage>(
-      mojom::ConsoleMessageSource::kSecurity, error_level, message));
-  policy->ReportViolation(directive_text, effective_type, message, blocked_url,
-                          csp.report_endpoints, csp.use_reporting_api,
-                          csp.header->header_value, csp.header->type,
-                          violation_type, nullptr,
-                          nullptr,  // localFrame
-                          nullptr,  // Element*
-                          sample, sample_prefix, issue_id, eval_hash, url_hash);
+  policy->LogToConsoleAndReportViolation(
+      effective_type, message, blocked_url, csp.report_endpoints,
+      csp.use_reporting_api, csp.header->header_value, csp.header->type,
+      violation_type, /*source_location=*/nullptr, /*context_frame=*/nullptr,
+      /*element=*/nullptr, sample, sample_prefix, issue_id, eval_hash,
+      url_hash);
 }
 
 void ReportViolationWithLocation(
     const network::mojom::blink::ContentSecurityPolicy& csp,
     ContentSecurityPolicy* policy,
-    const String& directive_text,
     CSPDirectiveName effective_type,
     const String& console_message,
     const KURL& blocked_url,
@@ -178,27 +170,19 @@ void ReportViolationWithLocation(
                     "logged but no further action has been taken."
                   : " The action has been blocked."});
 
-  auto error_level = CSPDirectiveListIsReportOnly(csp)
-                         ? mojom::blink::ConsoleMessageLevel::kInfo
-                         : mojom::blink::ConsoleMessageLevel::kError;
   SourceLocation* source_location =
       CaptureSourceLocation(context_url, context_position.line_.OneBasedInt(),
                             context_position.column_.OneBasedInt());
-  policy->LogToConsole(MakeGarbageCollected<ConsoleMessage>(
-      mojom::ConsoleMessageSource::kSecurity, error_level, message,
-      source_location));
-  policy->ReportViolation(directive_text, effective_type, message, blocked_url,
-                          csp.report_endpoints, csp.use_reporting_api,
-                          csp.header->header_value, csp.header->type,
-                          ContentSecurityPolicyViolationType::kInlineViolation,
-                          source_location, nullptr,  // localFrame
-                          element, source);
+  policy->LogToConsoleAndReportViolation(
+      effective_type, message, blocked_url, csp.report_endpoints,
+      csp.use_reporting_api, csp.header->header_value, csp.header->type,
+      ContentSecurityPolicyViolationType::kInlineViolation, source_location,
+      /*context_frame=*/nullptr, element, source);
 }
 
 void ReportEvalViolation(
     const network::mojom::blink::ContentSecurityPolicy& csp,
     ContentSecurityPolicy* policy,
-    const String& directive_text,
     CSPDirectiveName effective_type,
     const String& message,
     const KURL& blocked_url,
@@ -223,18 +207,18 @@ void ReportEvalViolation(
         mojom::ConsoleMessageSource::kSecurity, error_level, report_message);
     policy->LogToConsole(console_message);
   }
-  policy->ReportViolation(directive_text, effective_type, message, blocked_url,
-                          csp.report_endpoints, csp.use_reporting_api,
-                          csp.header->header_value, csp.header->type,
+  policy->ReportViolation(effective_type, blocked_url, csp.report_endpoints,
+                          csp.use_reporting_api, csp.header->header_value,
+                          csp.header->type,
                           ContentSecurityPolicyViolationType::kEvalViolation,
-                          nullptr, nullptr, nullptr, content, g_empty_string,
-                          std::nullopt, eval_hash);
+                          /*source_location=*/nullptr,
+                          /*context_frame=*/nullptr, /*element=*/nullptr,
+                          content, g_empty_string, std::nullopt, eval_hash);
 }
 
 void ReportWasmEvalViolation(
     const network::mojom::blink::ContentSecurityPolicy& csp,
     ContentSecurityPolicy* policy,
-    const String& directive_text,
     CSPDirectiveName effective_type,
     const String& message,
     const KURL& blocked_url,
@@ -259,10 +243,11 @@ void ReportWasmEvalViolation(
     policy->LogToConsole(console_message);
   }
   policy->ReportViolation(
-      directive_text, effective_type, message, blocked_url,
-      csp.report_endpoints, csp.use_reporting_api, csp.header->header_value,
-      csp.header->type, ContentSecurityPolicyViolationType::kWasmEvalViolation,
-      nullptr, nullptr, nullptr, content);
+      effective_type, blocked_url, csp.report_endpoints, csp.use_reporting_api,
+      csp.header->header_value, csp.header->type,
+      ContentSecurityPolicyViolationType::kWasmEvalViolation,
+      /*source_location=*/nullptr, /*context_frame=*/nullptr,
+      /*element=*/nullptr, content);
 }
 
 bool CheckAllowEval(const network::mojom::blink::CSPSourceList* directive) {
@@ -431,9 +416,9 @@ bool CheckEvalAndReportViolation(
   String content_for_sample =
       content.substr(0, ContentSecurityPolicy::kMaxSampleLength);
   ReportEvalViolation(
-      csp, policy, raw_directive, CSPDirectiveName::ScriptSrc,
+      csp, policy, CSPDirectiveName::ScriptSrc,
       StrCat({console_message, "\"", raw_directive, "\".", suffix, "\n"}),
-      NullUrl(), exception_status,
+      /*blocked_url=*/NullUrl(), exception_status,
       directive.source_list->report_sample ? content_for_sample
                                            : g_empty_string,
       hash);
@@ -465,9 +450,9 @@ bool CheckWasmEvalAndReportViolation(
   String raw_directive =
       GetRawDirectiveForMessage(csp.raw_directives, directive.type);
   ReportWasmEvalViolation(
-      csp, policy, raw_directive, CSPDirectiveName::ScriptSrc,
-      StrCat({console_message, "\"", raw_directive, "\".", suffix}), NullUrl(),
-      exception_status,
+      csp, policy, CSPDirectiveName::ScriptSrc,
+      StrCat({console_message, "\"", raw_directive, "\".", suffix}),
+      /*blocked_url=*/NullUrl(), exception_status,
       directive.source_list->report_sample ? content : g_empty_string);
   if (!CSPDirectiveListIsReportOnly(csp)) {
     policy->ReportBlockedScriptExecutionToInspector(raw_directive);
@@ -551,11 +536,11 @@ bool CheckInlineAndReportViolation(
   String raw_directive =
       GetRawDirectiveForMessage(csp.raw_directives, directive.type);
   ReportViolationWithLocation(
-      csp, policy, raw_directive, effective_type,
+      csp, policy, effective_type,
       StrCat({console_message,
               " violates the following Content Security Policy directive '",
               raw_directive, "'.", suffix}),
-      NullUrl(), context_url, context_position, element,
+      /*blocked_url=*/NullUrl(), context_url, context_position, element,
       directive.source_list->report_sample ? source : g_empty_string);
 
   if (!CSPDirectiveListIsReportOnly(csp)) {
@@ -678,12 +663,13 @@ void ReportViolationForCheckSource(
   }
 
   ReportViolation(
-      csp, policy, raw_directive, effective_type,
+      csp, policy, effective_type,
       StrCat({prefix, url.ElidedString(),
               "' violates the following Content Security Policy directive: \"",
               raw_directive, "\".", suffix}),
       url_before_redirects, ContentSecurityPolicyViolationType::kURLViolation,
-      String(), String(), std::nullopt, String(), url_hash);
+      /*sample=*/String(), /*sample_prefix=*/String(),
+      /*issue_id=*/std::nullopt, /*eval_hash=*/String(), url_hash);
 }
 
 CSPCheckResult CheckSource(
@@ -758,10 +744,8 @@ bool CSPDirectiveListAllowTrustedTypeAssignmentFailure(
     return true;
 
   ReportViolation(
-      csp, policy,
-      ContentSecurityPolicy::GetDirectiveName(
-          CSPDirectiveName::RequireTrustedTypesFor),
-      CSPDirectiveName::RequireTrustedTypesFor, message, NullUrl(),
+      csp, policy, CSPDirectiveName::RequireTrustedTypesFor, message,
+      /*blocked_url=*/NullUrl(),
       ContentSecurityPolicyViolationType::kTrustedTypesSinkViolation, sample,
       sample_prefix, issue_id);
   return CSPDirectiveListIsReportOnly(csp);
@@ -788,7 +772,7 @@ bool CSPDirectiveListAllowInline(
       (inline_type == ContentSecurityPolicy::InlineType::kScript ||
        inline_type ==
            ContentSecurityPolicy::InlineType::kScriptSpeculationRules) &&
-      !html_script_element->Loader()->IsParserInserted() &&
+      !html_script_element->Loader()->IsParserInsertedForCSP() &&
       CSPDirectiveListAllowDynamic(csp, type)) {
     return true;
   }
@@ -813,7 +797,7 @@ bool CSPDirectiveListAllowInline(
                                          inline_type, hash_value, type);
   }
 
-  return !directive.source_list ||
+  return CSPDirectiveListIsReportOnly(csp) || !directive.source_list ||
          CSPSourceListAllowAllInline(directive.type, inline_type,
                                      *directive.source_list);
 }
@@ -1036,7 +1020,7 @@ String GetRelativeScriptUrl(const KURL& document_url, const KURL& script_url) {
 
 bool URLHashMatchesSourceList(
     const String& url_string,
-    const HashSet<IntegrityAlgorithm>& hash_algorithms_used,
+    IntegrityAlgorithmSet hash_algorithms_used,
     const network::mojom::blink::CSPSourceList* source_list) {
   Vector<network::IntegrityMetadata> url_hashes;
   FillInCSPHashValues(url_string, hash_algorithms_used, url_hashes);
@@ -1051,9 +1035,9 @@ bool CheckURLHash(const KURL& document_url,
   if (!source_list) {
     return false;
   }
-  HashSet<IntegrityAlgorithm> hash_algorithms_used;
+  IntegrityAlgorithmSet hash_algorithms_used;
   for (const network::IntegrityMetadata& hash : source_list->url_hashes) {
-    hash_algorithms_used.insert(hash.algorithm);
+    hash_algorithms_used.Put(hash.algorithm);
   }
   // First check the full URL, then the relative URL.
   if (URLHashMatchesSourceList(CSPStripURL(url).GetString(),
@@ -1181,10 +1165,10 @@ bool CSPDirectiveListAllowTrustedTypePolicy(
                     "directive: \"",
                     raw_directive, "\"."});
   ReportViolation(
-      csp, policy, "trusted-types", CSPDirectiveName::TrustedTypes, message,
-      NullUrl(),
+      csp, policy, CSPDirectiveName::TrustedTypes, message,
+      /*blocked_url=*/NullUrl(),
       ContentSecurityPolicyViolationType::kTrustedTypesPolicyViolation,
-      policy_name, String(), issue_id);
+      policy_name, /*sample_prefix=*/String(), issue_id);
 
   return CSPDirectiveListIsReportOnly(csp);
 }
@@ -1312,19 +1296,18 @@ CSPOperativeDirective CSPDirectiveListOperativeDirective(
   return OperativeDirective(csp, type);
 }
 
-void FillInCSPHashValues(
-    const String& source,
-    const HashSet<IntegrityAlgorithm>& hash_algorithms_used,
-    Vector<network::IntegrityMetadata>& csp_hash_values) {
+void FillInCSPHashValues(const String& source,
+                         IntegrityAlgorithmSet hash_algorithms_used,
+                         Vector<network::IntegrityMetadata>& csp_hash_values) {
   // Any additions or subtractions from this struct should also modify the
   // respective entries in the kSupportedPrefixes array in
   // SourceListDirective::parseHash().
   static const struct {
     IntegrityAlgorithm csp_hash_algorithm;
     HashAlgorithm algorithm;
-  } kAlgorithmMap[] = {{IntegrityAlgorithm::kSha256, kHashAlgorithmSha256},
-                       {IntegrityAlgorithm::kSha384, kHashAlgorithmSha384},
-                       {IntegrityAlgorithm::kSha512, kHashAlgorithmSha512}};
+  } kAlgorithmMap[] = {{IntegrityAlgorithm::kSha256, HashAlgorithm::kSha256},
+                       {IntegrityAlgorithm::kSha384, HashAlgorithm::kSha384},
+                       {IntegrityAlgorithm::kSha512, HashAlgorithm::kSha512}};
 
   // Only bother normalizing the source/computing digests if there are any
   // checks to be done.
@@ -1337,7 +1320,7 @@ void FillInCSPHashValues(
 
   for (const auto& algorithm_map : kAlgorithmMap) {
     DigestValue digest;
-    if (hash_algorithms_used.Contains(algorithm_map.csp_hash_algorithm)) {
+    if (hash_algorithms_used.Has(algorithm_map.csp_hash_algorithm)) {
       bool digest_success = ComputeDigest(
           algorithm_map.algorithm, base::as_byte_span(utf8_source), digest);
       if (digest_success) {

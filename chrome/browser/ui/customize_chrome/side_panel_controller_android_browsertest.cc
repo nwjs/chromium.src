@@ -200,9 +200,12 @@ IN_PROC_BROWSER_TEST_F(CustomizeChromeSidePanelAndroidBrowserTest,
   content::WebContents* side_panel_contents =
       controller->GetWebContentsForTesting();
   ASSERT_NE(nullptr, side_panel_contents);
-  ui::WindowAndroid* src_side_panel_window =
-      side_panel_contents->GetTopLevelNativeWindow();
-  ASSERT_NE(nullptr, src_side_panel_window);
+  ASSERT_NE(nullptr, side_panel_contents->GetTopLevelNativeWindow());
+  // Hold the Java WindowAndroid rather than the native pointer: the native
+  // WindowAndroid is destroyed on detach and its heap slot can be reused by
+  // the destination WindowAndroid allocation.
+  jni_zero::ScopedJavaLocalRef<jobject> src_side_panel_window =
+      side_panel_contents->GetTopLevelNativeWindow()->GetJavaObject();
 
   BrowserWindowInterface* dst_window =
       CreateBrowserWindowAsync(browser_->GetProfile());
@@ -243,8 +246,12 @@ IN_PROC_BROWSER_TEST_F(CustomizeChromeSidePanelAndroidBrowserTest,
             tab->GetContents()->GetTopLevelNativeWindow());
   ui::WindowAndroid* dst_side_panel_window =
       side_panel_contents->GetTopLevelNativeWindow();
-  EXPECT_NE(nullptr, dst_side_panel_window);
-  EXPECT_NE(src_side_panel_window, dst_side_panel_window);
+  ASSERT_NE(nullptr, dst_side_panel_window);
+  JNIEnv* env = jni_zero::AttachCurrentThread();
+  EXPECT_FALSE(src_side_panel_window.IsSameObject(
+      env, dst_side_panel_window->GetJavaObject()));
+  EXPECT_TRUE(dst_side_panel_window->GetContext().IsSameObject(
+      env, GetWindowAndroid(dst_window)->GetContext()));
 }
 
 // When focus is inside the Customize Chrome ThinWebView, its WebContents is
@@ -267,17 +274,16 @@ IN_PROC_BROWSER_TEST_F(CustomizeChromeSidePanelAndroidBrowserTest,
   content::WebContentsDelegate* delegate = side_panel_contents->GetDelegate();
   ASSERT_NE(nullptr, delegate);
 
-  // Browser-priority shortcuts (e.g. F6) are handled in PreHandleKeyboardEvent
-  // before reaching the renderer.
+  // Page-deferring shortcuts (e.g. F6 and Ctrl+T) pass through
+  // PreHandleKeyboardEvent so web content gets first priority, and execute in
+  // HandleKeyboardEvent once not consumed by the renderer.
   input::NativeWebKeyboardEvent f6_event =
       CreateKeyDownEvent(AKEYCODE_F6, /*android_meta_state=*/0,
                          blink::WebInputEvent::kNoModifiers);
-  EXPECT_EQ(content::KeyboardEventProcessingResult::HANDLED,
+  EXPECT_NE(content::KeyboardEventProcessingResult::HANDLED,
             delegate->PreHandleKeyboardEvent(side_panel_contents, f6_event));
+  EXPECT_TRUE(delegate->HandleKeyboardEvent(side_panel_contents, f6_event));
 
-  // Page-deferring shortcuts (e.g. Ctrl+T) pass through PreHandleKeyboardEvent
-  // and open a new tab in HandleKeyboardEvent once not consumed by the
-  // renderer.
   const int initial_tab_count = tab_list_->GetTabCount();
   input::NativeWebKeyboardEvent ctrl_t_event = CreateKeyDownEvent(
       AKEYCODE_T, AMETA_CTRL_ON, blink::WebInputEvent::kControlKey);
@@ -286,4 +292,17 @@ IN_PROC_BROWSER_TEST_F(CustomizeChromeSidePanelAndroidBrowserTest,
       delegate->PreHandleKeyboardEvent(side_panel_contents, ctrl_t_event));
   EXPECT_TRUE(delegate->HandleKeyboardEvent(side_panel_contents, ctrl_t_event));
   EXPECT_EQ(initial_tab_count + 1, tab_list_->GetTabCount());
+
+  // Browser-priority shortcuts (e.g. Ctrl+Tab) are handled in
+  // PreHandleKeyboardEvent before reaching the renderer.
+  ASSERT_NE(nullptr, tab_list_->GetActiveTab());
+  const tabs::TabHandle active_tab_before_switch =
+      tab_list_->GetActiveTab()->GetHandle();
+  input::NativeWebKeyboardEvent ctrl_tab_event = CreateKeyDownEvent(
+      AKEYCODE_TAB, AMETA_CTRL_ON, blink::WebInputEvent::kControlKey);
+  EXPECT_EQ(
+      content::KeyboardEventProcessingResult::HANDLED,
+      delegate->PreHandleKeyboardEvent(side_panel_contents, ctrl_tab_event));
+  ASSERT_NE(nullptr, tab_list_->GetActiveTab());
+  EXPECT_NE(active_tab_before_switch, tab_list_->GetActiveTab()->GetHandle());
 }

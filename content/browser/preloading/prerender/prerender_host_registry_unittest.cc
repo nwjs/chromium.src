@@ -9,9 +9,12 @@
 #include "base/memory_coordinator/memory_coordinator_features.h"
 #include "base/memory_coordinator/memory_limit.h"
 #include "base/memory_coordinator/test_memory_consumer_registry.h"
+#include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/build_config.h"
 #include "components/variations/scoped_variations_ids_provider.h"
 #include "content/browser/preloading/preload_pipeline_info_impl.h"
 #include "content/browser/preloading/preloading.h"
@@ -34,9 +37,9 @@
 #include "content/test/navigation_simulator_impl.h"
 #include "content/test/test_render_view_host.h"
 #include "content/test/test_web_contents.h"
-#include "net/base/load_flags.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/loader/mixed_content.mojom.h"
+#include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
 #include "third_party/blink/public/mojom/speculation_rules/speculation_rules.mojom.h"
 
 namespace content {
@@ -377,7 +380,7 @@ class PrerenderStarterObserver : public WebContentsObserver {
     triggered_ = true;
     // 1. Trigger a new prerender (host1) while `is_starting_prerendering_` is
     // true.
-    registry_->CreateAndStartHost(attributes_);
+    created_host_id_ = registry_->CreateAndStartHost(attributes_);
 
     // 2. Cancel the starting prerender (host0) while
     // `is_starting_prerendering_` is true. Because `is_starting_prerendering_`
@@ -390,27 +393,44 @@ class PrerenderStarterObserver : public WebContentsObserver {
     }
   }
 
+  PrerenderHostId created_host_id() const { return created_host_id_; }
+
  private:
   raw_ptr<PrerenderHostRegistry> registry_;
   PrerenderAttributes attributes_;
   bool triggered_ = false;
+  PrerenderHostId created_host_id_;
 };
 
-// Repro of https://crbug.com/553069087
+// Regression test for crbug.com/553069087.
 //
 // Tests that creating a new prerender host when another prerender is already
-// queued in `pending_prerenders_` triggers a CHECK failure due to host ID
-// mismatch.
-//
-// TODO(crbug.com/553069087): Fix.
-TEST_F(PrerenderHostRegistryTest,
-       DISABLED_CreateAndStartHost_WhenPendingPrerendersExist) {
+// queued in `pending_prerenders_` doesn't crash, and the new host is kept
+// pending. The test param indicates whether the initiator is in background.
+class PrerenderHostRegistryPendingPrerendersTest
+    : public PrerenderHostRegistryTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  bool IsInitiatorInBackground() const { return GetParam(); }
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PrerenderHostRegistryPendingPrerendersTest,
+                         testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "Background" : "Foreground";
+                         });
+
+TEST_P(PrerenderHostRegistryPendingPrerendersTest,
+       CreateAndStartHost_WhenPendingPrerendersExist) {
   const GURL kUrl0("https://example.com/page0");
   const GURL kUrl1("https://example.com/page1");
   const GURL kUrl2("https://example.com/page2");
 
-  // 1. Put tab in background.
-  contents()->WasHidden();
+  // 1. Put tab in background if needed.
+  if (IsInitiatorInBackground()) {
+    contents()->WasHidden();
+  }
 
   PrerenderStarterObserver observer(
       contents(), &registry(),
@@ -421,8 +441,8 @@ TEST_F(PrerenderHostRegistryTest,
 
   // 2. Create host0. While host0 is starting, DidStartNavigation creates host1
   // and cancels host0. This leaves host1 in `pending_prerenders_` while
-  // `running_prerender_host_id_` is null and
-  // `PrerenderCanBeStartedWhenInitiatorIsInBackground()` is true.
+  // `running_prerender_host_id_` is null (and, in the background case,
+  // `PrerenderCanBeStartedWhenInitiatorIsInBackground()` is true).
   const PrerenderHostId host_id0 =
       registry().CreateAndStartHost(GeneratePrerenderAttributes(
           kUrl0, PreloadingTriggerType::kSpeculationRule, "",
@@ -431,19 +451,247 @@ TEST_F(PrerenderHostRegistryTest,
   EXPECT_FALSE(host_id0);
   EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
 
-  // 3. Create host2 while still in background.
-  // Because `running_prerender_host_id_` is null and background starting is
-  // allowed, CreateAndStartHost calls `StartPrerendering(PrerenderHostId())`,
-  // which dequeues and starts host1 from the front of `pending_prerenders_`.
-  // Prior to the fix, this triggers CHECK(started_prerender_host_id ==
-  // prerender_host_id) because started_prerender_host_id (host1) !=
-  // prerender_host_id (host2).
+  // The nested `CreateAndStartHost()` should return the id of host1 that is
+  // kept pending.
+  const PrerenderHostId host_id1 = observer.created_host_id();
+  ASSERT_TRUE(host_id1);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id1);
+
+  // 3. Create host2.
+  // Because `running_prerender_host_id_` is null (and background starting is
+  // allowed), `CreateAndStartHost()` calls
+  // `StartPrerendering(PrerenderHostId())`, which dequeues and starts host1
+  // from the front of `pending_prerenders_`.
   const PrerenderHostId host_id2 =
       registry().CreateAndStartHost(GeneratePrerenderAttributes(
           kUrl2, PreloadingTriggerType::kSpeculationRule, "",
           blink::mojom::SpeculationEagerness::kImmediate,
           contents()->GetPrimaryMainFrame()));
-  EXPECT_TRUE(host_id2);
+  ASSERT_TRUE(host_id2);
+
+  // host1 should be started, and host2 should be kept pending.
+  EXPECT_TRUE(registry().FindNonReservedHostById(host_id1));
+  EXPECT_TRUE(registry().FindNonReservedHostById(host_id2));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id2);
+}
+
+// Helper observer to cancel a prerender for `url` when its initial prerendering
+// navigation starts. This makes `PrerenderHost::StartPrerendering()` fail.
+class PrerenderCancelOnStartObserver : public WebContentsObserver {
+ public:
+  PrerenderCancelOnStartObserver(WebContents* web_contents,
+                                 PrerenderHostRegistry* registry,
+                                 const GURL& url)
+      : WebContentsObserver(web_contents), registry_(registry), url_(url) {}
+
+  void DidStartNavigation(NavigationHandle* navigation_handle) override {
+    if (navigation_handle->GetURL() != url_) {
+      return;
+    }
+    PrerenderHostId host_id = registry_->GetPrerenderHostIdForNavigation(
+        static_cast<NavigationRequest*>(navigation_handle));
+    if (host_id) {
+      registry_->CancelHost(host_id, PrerenderFinalStatus::kDestroyed);
+    }
+  }
+
+ private:
+  raw_ptr<PrerenderHostRegistry> registry_;
+  const GURL url_;
+};
+
+// Regression test for crbug.com/553069087.
+//
+// Tests that creating a new prerender host doesn't crash after the pending
+// prerender at the head of the queue fails to start in the foreground.
+TEST_F(PrerenderHostRegistryTest,
+       CreateAndStartHost_AfterPendingPrerenderFailedToStart) {
+  const GURL kUrl0("https://example.com/page0");
+  const GURL kUrl1("https://example.com/page1");
+  const GURL kUrl2("https://example.com/page2");
+  const GURL kUrl3("https://example.com/page3");
+
+  auto create_and_start_host = [&](const GURL& url) {
+    return registry().CreateAndStartHost(GeneratePrerenderAttributes(
+        url, PreloadingTriggerType::kSpeculationRule, "",
+        blink::mojom::SpeculationEagerness::kImmediate,
+        contents()->GetPrimaryMainFrame()));
+  };
+
+  // 1. Start host0, and queue host1 and host2 while host0 is running.
+  const PrerenderHostId host_id0 = create_and_start_host(kUrl0);
+  ASSERT_TRUE(host_id0);
+  const PrerenderHostId host_id1 = create_and_start_host(kUrl1);
+  ASSERT_TRUE(host_id1);
+  const PrerenderHostId host_id2 = create_and_start_host(kUrl2);
+  ASSERT_TRUE(host_id2);
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 2u);
+
+  // 2. Finish the prerender initial navigation of host0. This starts host1, but
+  // host1 fails to start. The request to start the next prerender issued during
+  // the cancellation of host1 is dropped because `StartPrerendering()` is
+  // reentered. This leaves host2 in `pending_prerenders_` while
+  // `running_prerender_host_id_` is null.
+  PrerenderCancelOnStartObserver observer(contents(), &registry(), kUrl1);
+  CommitPrerenderNavigation(*registry().FindNonReservedHostById(host_id0));
+  EXPECT_FALSE(registry().FindNonReservedHostById(host_id1));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id2);
+
+  // 3. Create host3. This starts host2 at the head of the queue, and host3
+  // should be kept pending.
+  const PrerenderHostId host_id3 = create_and_start_host(kUrl3);
+  ASSERT_TRUE(host_id3);
+  EXPECT_TRUE(registry().FindNonReservedHostById(host_id2));
+  EXPECT_TRUE(registry().FindNonReservedHostById(host_id3));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), host_id3);
+}
+
+// Regression tests for crbug.com/590484053.
+//
+// Tests that a pending prerender is started in a separate task, not
+// synchronously in `OnVisibilityChanged()`, when the initiator becomes visible.
+class PrerenderHostRegistryStartOnVisibleTest
+    : public PrerenderHostRegistryTest {
+ protected:
+  PrerenderHostId CreateAndStartHostForUrl(const GURL& url) {
+    return registry().CreateAndStartHost(GeneratePrerenderAttributes(
+        url, PreloadingTriggerType::kSpeculationRule, "",
+        blink::mojom::SpeculationEagerness::kImmediate,
+        contents()->GetPrimaryMainFrame()));
+  }
+
+  bool HasStarted(PrerenderHostId host_id) {
+    PrerenderHost* host = registry().FindNonReservedHostById(host_id);
+    return host && host->GetInitialNavigationId().has_value();
+  }
+
+  // Leaves `pending_host_id_` in `pending_prerenders_` while the initiator is
+  // hidden. `ready_host_id_` finishes its prerender initial navigation in the
+  // background, so `pending_host_id_` can't start until the initiator becomes
+  // visible.
+  void QueuePendingPrerenderInBackground() {
+    ready_host_id_ =
+        CreateAndStartHostForUrl(GURL("https://example.com/ready"));
+    ASSERT_TRUE(ready_host_id_);
+    pending_host_id_ =
+        CreateAndStartHostForUrl(GURL("https://example.com/pending"));
+    ASSERT_TRUE(pending_host_id_);
+
+    contents()->WasHidden();
+    CommitPrerenderNavigation(
+        *registry().FindNonReservedHostById(ready_host_id_));
+    ASSERT_FALSE(HasStarted(pending_host_id_));
+    ASSERT_EQ(registry().GetPendingPrerenderFrontForTesting(),
+              pending_host_id_);
+  }
+
+  PrerenderHostId ready_host_id_;
+  PrerenderHostId pending_host_id_;
+};
+
+// The pending prerender should start in a task posted when the initiator
+// becomes visible: not synchronously in `WasShown()`, and not in a nested run
+// loop that the caller of `WasShown()` may run.
+//
+// To check the latter, `WasShown()` is called from a posted task (the outer
+// task), and the outer task then runs a nested run loop. This needs the outer
+// task because a run loop started directly by the test body is not nested and
+// would run the start task. The task posted to the nested loop makes sure that
+// the loop actually runs tasks, while the pending prerender still doesn't
+// start in it. The pending prerender should start after the outer task
+// returns.
+TEST_F(PrerenderHostRegistryStartOnVisibleTest,
+       StartPendingPrerenderAsynchronously) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
+
+  // The outer task.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&]() {
+        // The pending prerender should not start synchronously.
+        contents()->WasShown();
+        EXPECT_FALSE(HasStarted(pending_host_id_));
+        EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+
+        // Nor in the nested run loop, even though it runs other tasks.
+        bool nested_task_ran = false;
+        base::RunLoop nested_loop(base::RunLoop::Type::kNestableTasksAllowed);
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindLambdaForTesting([&]() {
+              nested_task_ran = true;
+              nested_loop.Quit();
+            }));
+        nested_loop.Run();
+        EXPECT_TRUE(nested_task_ran);
+        EXPECT_FALSE(HasStarted(pending_host_id_));
+      }));
+
+  // The pending prerender should start in the posted task after the outer task
+  // returns.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 0u);
+}
+
+// The posted task should check the visibility of the initiator again when it
+// runs. If the initiator is hidden before the task runs, the pending prerender
+// should not start until the initiator becomes visible again.
+TEST_F(PrerenderHostRegistryStartOnVisibleTest,
+       DontStartPendingPrerenderIfHiddenBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
+
+  // The initiator gets hidden again before the posted task runs. The pending
+  // prerender should not start.
+  contents()->WasShown();
+  contents()->WasHidden();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(HasStarted(pending_host_id_));
+  EXPECT_EQ(registry().GetPendingPrerendersCountForTesting(), 1u);
+
+  // The pending prerender should start when the initiator becomes visible
+  // again.
+  contents()->WasShown();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+}
+
+// `CreateAndStartHost()` can be called while the posted task is pending. It
+// should start the pending prerender at the head of the queue, keep the new one
+// pending, and return the id of the new one. The posted task should then do
+// nothing.
+TEST_F(PrerenderHostRegistryStartOnVisibleTest,
+       CreateAndStartHostBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
+
+  // A new prerender is triggered before the posted task runs.
+  contents()->WasShown();
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+  const PrerenderHostId new_host_id =
+      CreateAndStartHostForUrl(GURL("https://example.com/new"));
+  ASSERT_TRUE(new_host_id);
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  EXPECT_FALSE(HasStarted(new_host_id));
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
+
+  // The posted task should do nothing because a prerender is running.
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(HasStarted(pending_host_id_));
+  ASSERT_TRUE(registry().FindNonReservedHostById(new_host_id));
+  EXPECT_FALSE(HasStarted(new_host_id));
+  EXPECT_EQ(registry().GetPendingPrerenderFrontForTesting(), new_host_id);
+}
+
+// Destroying `WebContents`, and thus the registry, while the posted task is
+// pending should be safe.
+TEST_F(PrerenderHostRegistryStartOnVisibleTest, DestroyRegistryBeforeTaskRuns) {
+  ASSERT_NO_FATAL_FAILURE(QueuePendingPrerenderInBackground());
+
+  contents()->WasShown();
+  ASSERT_FALSE(HasStarted(pending_host_id_));
+  DeleteContents();
+  base::RunLoop().RunUntilIdle();
 }
 
 TEST_F(PrerenderHostRegistryTest, CreateAndStartHost_Embedder_DirectURLInput) {
@@ -976,6 +1224,7 @@ TEST_P(PrerenderHostRegistryLimitGroupTest, Embedder) {
       histogram_suffix, 1);
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_P(PrerenderHostRegistryLimitGroupTest, StatefulNumberLimit) {
   // Set memory limit to 50%.
   {
@@ -1012,6 +1261,7 @@ TEST_P(PrerenderHostRegistryLimitGroupTest, StatefulNumberLimit) {
             registry().GetHostCountByLimitGroupForTesting(
                 PrerenderLimitGroup::kSpeculationRulesImmediate));
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 class PrerenderHostRegistryLegacyMemoryControlsTest
     : public PrerenderHostRegistryTest {
@@ -1038,15 +1288,15 @@ TEST_F(PrerenderHostRegistryLegacyMemoryControlsTest,
 
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(80), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(80), run_loop.QuitClosure());
     run_loop.Run();
   }
 
   EXPECT_TRUE(registry().FindNonReservedHostById(prerender_host_id));
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_F(PrerenderHostRegistryLegacyMemoryControlsTest,
        StatefulNumberLimit_Disabled_Critical) {
   const GURL prerendering_url("https://example.com/next");
@@ -1062,13 +1312,21 @@ TEST_F(PrerenderHostRegistryLegacyMemoryControlsTest,
   // simulated memory limit of 0% (<= CriticalPressureThreshold()).
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::CriticalPressureThreshold(), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::CriticalPressureThreshold(), run_loop.QuitClosure());
     run_loop.Run();
   }
 
   EXPECT_FALSE(registry().FindNonReservedHostById(prerender_host_id));
+
+  // Reset memory limit back to normal (100%).
+  {
+    base::RunLoop run_loop;
+    test_registry_.NotifyUpdateMemoryLimitAsync(base::MemoryLimit::Default(),
+                                                base::DoNothing());
+    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    run_loop.Run();
+  }
 
   // Verify that after critical memory pressure cancellation in legacy mode,
   // future prerenders are not prevented from being created.
@@ -1099,9 +1357,8 @@ TEST_P(PrerenderHostRegistryLimitGroupTest, StatefulNumberLimit_Critical) {
   // any new prerenders from starting.
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(0), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(0), run_loop.QuitClosure());
     run_loop.Run();
   }
 
@@ -1119,12 +1376,12 @@ TEST_P(PrerenderHostRegistryLimitGroupTest, StatefulNumberLimit_Critical) {
   // Reset memory limit back to 100% for subsequent tests.
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(base::MemoryLimit::Default(),
-                                                base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::Default(), run_loop.QuitClosure());
     run_loop.Run();
   }
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(PrerenderHostRegistryTest, MemoryControlsDisabled_NoOp) {
   const GURL prerendering_url("https://example.com/next");
@@ -1139,15 +1396,15 @@ TEST_F(PrerenderHostRegistryTest, MemoryControlsDisabled_NoOp) {
   // must be completely ignored as a no-op, avoiding CancelAllHosts.
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(0), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(0), run_loop.QuitClosure());
     run_loop.Run();
   }
 
   EXPECT_TRUE(registry().FindNonReservedHostById(prerender_host_id));
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_P(PrerenderHostRegistryLimitGroupTest, StatefulActiveEviction) {
   const int initial_count = 10;
   std::vector<PrerenderHostId> prerender_host_ids;
@@ -1164,9 +1421,8 @@ TEST_P(PrerenderHostRegistryLimitGroupTest, StatefulActiveEviction) {
 
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(50), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(50), run_loop.QuitClosure());
     run_loop.Run();
   }
 
@@ -1232,9 +1488,8 @@ TEST_P(PrerenderHostRegistryLimitGroupTest,
 
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(50), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(50), run_loop.QuitClosure());
     run_loop.Run();
   }
 
@@ -1280,9 +1535,8 @@ TEST_P(PrerenderHostRegistryLimitGroupTest,
   // Set memory limit to 50% (scaled limit becomes 2 * 50% = 1).
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(50), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(50), run_loop.QuitClosure());
     run_loop.Run();
   }
 
@@ -1391,9 +1645,8 @@ TEST_P(PrerenderHostRegistryStatefulPerGroupTest,
   // Trigger critical memory pressure (0%)
   {
     base::RunLoop run_loop;
-    test_registry_.NotifyUpdateMemoryLimitAsync(
-        base::MemoryLimit::FromPercent(0), base::DoNothing());
-    test_registry_.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+    test_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        base::MemoryLimit::FromPercent(0), run_loop.QuitClosure());
     run_loop.Run();
   }
 
@@ -1414,6 +1667,7 @@ INSTANTIATE_TEST_SUITE_P(
                       StatefulPerGroupScalingParams{false, true, false},
                       StatefulPerGroupScalingParams{false, false, true},
                       StatefulPerGroupScalingParams{true, true, true}));
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(PrerenderHostRegistryTest,
        ReserveHostToActivateBeforeReadyForActivation) {
@@ -1702,29 +1956,34 @@ TEST_F(PrerenderHostRegistryTest, PurposeHeaderIsIgnoredForParamMatching) {
 
 TEST_F(PrerenderHostRegistryTest,
        CompareInitialAndActivationBeginParams_LoadFlags) {
-  EXPECT_FALSE(CheckIsActivatedForParams(
-      base::BindLambdaForTesting([](NavigationSimulatorImpl* navigation) {
-        navigation->set_load_flags(net::LOAD_ONLY_FROM_CACHE);
-      })));
-  ExpectUniqueSampleOfActivationNavigationParamsMatch(
-      PrerenderHost::ActivationNavigationParamsMatch::kLoadFlags);
-
+  // Load flags for renderer-initiated navigations are derived by the browser
+  // from the navigation type, so set that rather than the flags directly.
+  //
   // If the potential activation request requires validation or bypass of the
   // browser cache, the prerendered page should not be activated.
+  //
+  // Note that there's no navigation type that results in
+  // net::LOAD_DISABLE_CACHE, so that case can't be tested.
+  //
+  // Also, the only navigation types that result in load flags that differ from
+  // those of the initial prerender navigation but aren't in prerender's
+  // kCacheLoadFlags set (resulting in
+  // ActivationNavigationParamsMatch::kLoadFlags) are history and restore
+  // navigations, which are browser-initiated, so would fail the
+  // kInitiatorFrameToken check first. So the kCacheLoadFlags also isn't tested.
   EXPECT_FALSE(CheckIsActivatedForParams(
       base::BindLambdaForTesting([](NavigationSimulatorImpl* navigation) {
-        navigation->set_load_flags(net::LOAD_VALIDATE_CACHE);
+        // Results in net::LOAD_VALIDATE_CACHE.
+        navigation->set_navigation_type(blink::mojom::NavigationType::RELOAD);
       })));
   EXPECT_FALSE(CheckIsActivatedForParams(
       base::BindLambdaForTesting([](NavigationSimulatorImpl* navigation) {
-        navigation->set_load_flags(net::LOAD_BYPASS_CACHE);
+        // Results in net::LOAD_BYPASS_CACHE.
+        navigation->set_navigation_type(
+            blink::mojom::NavigationType::RELOAD_BYPASSING_CACHE);
       })));
-  EXPECT_FALSE(CheckIsActivatedForParams(
-      base::BindLambdaForTesting([](NavigationSimulatorImpl* navigation) {
-        navigation->set_load_flags(net::LOAD_DISABLE_CACHE);
-      })));
-  ExpectBucketCountOfActivationNavigationParamsMatch(
-      PrerenderHost::ActivationNavigationParamsMatch::kCacheLoadFlags, 3);
+  ExpectUniqueSampleOfActivationNavigationParamsMatch(
+      PrerenderHost::ActivationNavigationParamsMatch::kCacheLoadFlags, 2);
 }
 
 TEST_F(PrerenderHostRegistryTest,

@@ -193,20 +193,26 @@ bool CopyPixelsToTexture(
   }
 
   if (!begin_semaphores.empty()) {
-    bool result = dest_scoped_access->surface()->wait(
-        begin_semaphores.size(), begin_semaphores.data(),
-        /*deleteSemaphoresAfterWait=*/false);
-    DCHECK(result);
+    // Wait will only fail if the context is abandoned, in which case it
+    // doesn't matter that it failed.
+    dest_scoped_access->surface()->wait(begin_semaphores.size(),
+                                        begin_semaphores.data(),
+                                        /*deleteSemaphoresAfterWait=*/false);
   }
 
-  dest_scoped_access->surface()->writePixels(subset, xoffset, yoffset);
+  bool success = dest_scoped_access->surface()->getCanvas()->writePixels(
+      subset.info(), subset.addr(), subset.rowBytes(), xoffset, yoffset);
 
-  bool success = shared_context_state->FlushWriteAccess(dest_scoped_access);
+  // Always flush and submit, even on write failure, to avoid leaving open work
+  // on the SkSurface.
+  success &= shared_context_state->FlushWriteAccess(dest_scoped_access);
   success &= shared_context_state->SubmitIfNecessary(
       std::move(end_semaphores),
       dest_scoped_access->NeedGraphiteContextSubmit());
 
-  if (success && !dest_shared_image->IsCleared()) {
+  if (!success) {
+    upload_error = GL_INVALID_OPERATION;
+  } else if (!dest_shared_image->IsCleared()) {
     upload_error = DrainGLErrors(gl_api);
     if (upload_error == GL_NO_ERROR) {
       dest_shared_image->SetClearedRect(dest_cleared_rect);
@@ -700,6 +706,11 @@ base::expected<void, GLError> CopySharedImageHelper::ReadPixels(
     SkImageInfo dst_info,
     void* pixel_address,
     std::unique_ptr<SkiaImageRepresentation> source_shared_image) {
+  if (row_bytes >= kMaxReadbackRowBytes) {
+    return base::unexpected(
+        GLError(GL_INVALID_VALUE, "ReadPixels", "row_bytes is too large"));
+  }
+
   std::vector<GrBackendSemaphore> begin_semaphores;
   std::vector<GrBackendSemaphore> end_semaphores;
   std::unique_ptr<SkiaImageRepresentation::ScopedReadAccess>
@@ -752,10 +763,17 @@ base::expected<void, GLError> CopySharedImageHelper::ReadPixels(
                                     "Trying to read outside source image."));
   }
 
+  // For a single-row readback, inter-row pitch is unused; normalize to tight
+  // row bytes so large `row_bytes` values cannot overflow 32-bit signed stride
+  // parameters in downstream conversion or copy helpers.
+  const size_t effective_row_bytes = dst_info.height() <= 1
+                                         ? dst_info.minRowBytes()
+                                         : static_cast<size_t>(row_bytes);
+
   bool success = false;
   if (gr_context) {
     success = sk_image->readPixels(gr_context, dst_info, pixel_address,
-                                   row_bytes, src_x, src_y);
+                                   effective_row_bytes, src_x, src_y);
     source_scoped_access->ApplyBackendSurfaceEndState();
     shared_context_state_->SubmitIfNecessary(
         std::move(end_semaphores),
@@ -763,10 +781,9 @@ base::expected<void, GLError> CopySharedImageHelper::ReadPixels(
   } else {
     auto* graphite_shared_context =
         shared_context_state_->graphite_shared_context();
-    success =
-        GraphiteImageReadPixels(graphite_shared_context, std::move(sk_image),
-                                src_x, src_y, dst_info, pixel_address,
-                                row_bytes);
+    success = GraphiteImageReadPixels(
+        graphite_shared_context, std::move(sk_image), src_x, src_y, dst_info,
+        pixel_address, effective_row_bytes);
   }
   if (!success) {
     return base::unexpected(GLError(GL_INVALID_OPERATION, "ReadPixels",
@@ -937,14 +954,24 @@ base::expected<void, GLError> CopySharedImageHelper::ReadPixelsYUV(
                                     "readback aborted: device reset detected"));
   }
 
+  // For a single-row plane readback, inter-row stride is unused; normalize to
+  // tight width so large strides cannot overflow signed stride parameters in
+  // downstream libyuv helpers.
+  const GLuint uv_width = (dst_width + 1) / 2;
+  const GLuint uv_height = (dst_height + 1) / 2;
+  const GLuint effective_y_stride = dst_height <= 1 ? dst_width : y_stride;
+  const GLuint effective_u_stride = uv_height <= 1 ? uv_width : u_stride;
+  const GLuint effective_v_stride = uv_height <= 1 ? uv_width : v_stride;
+
   auto& async_result = yuv_result.async_result;
   libyuv::I420Copy(static_cast<const uint8_t*>(async_result->data(0)),
                    async_result->rowBytes(0),
                    static_cast<const uint8_t*>(async_result->data(1)),
                    async_result->rowBytes(1),
                    static_cast<const uint8_t*>(async_result->data(2)),
-                   async_result->rowBytes(2), y_out, y_stride, u_out, u_stride,
-                   v_out, v_stride, dst_width, dst_height);
+                   async_result->rowBytes(2), y_out, effective_y_stride, u_out,
+                   effective_u_stride, v_out, effective_v_stride, dst_width,
+                   dst_height);
   return base::ok();
 }
 

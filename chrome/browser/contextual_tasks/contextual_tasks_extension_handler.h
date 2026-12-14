@@ -98,6 +98,7 @@ class ContextualTasksExtensionHandler
                            GetHandshakeMessageCallback callback) override;
   void GetLensCropPreview(GetLensCropPreviewCallback callback) override;
   void RemoveLensCrop() override;
+  void OpenDogfoodFeedback() override;
 
   base::WeakPtr<contextual_search::InputStateModel>
   GetOrCreateInputStateModelForTesting() {
@@ -178,6 +179,10 @@ class ContextualTasksExtensionHandler
   void SetPopupSelection(
       searchbox::mojom::OmniboxPopupSelectionPtr selection) override;
   void OpenPopupSelection(
+      uint32_t result_sequence_id,
+      searchbox::mojom::OmniboxPopupSelectionPtr selection,
+      searchbox::mojom::ActionModifiersPtr modifiers) override;
+  void OpenPopupSelectionWithDisposition(
       uint32_t result_sequence_id,
       searchbox::mojom::OmniboxPopupSelectionPtr selection,
       ui::mojom::WindowOpenDisposition disposition) override;

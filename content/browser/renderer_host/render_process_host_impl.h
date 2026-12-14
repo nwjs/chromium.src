@@ -49,6 +49,7 @@
 #include "content/common/media/media_log_records.mojom-forward.h"
 #include "content/common/renderer.mojom.h"
 #include "content/common/renderer_host.mojom.h"
+#include "content/common/renderer_variations_configuration.mojom.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/process_allocation_context.h"
@@ -338,6 +339,8 @@ class CONTENT_EXPORT RenderProcessHostImpl
   void DisableRefCounts() override;
   bool AreRefCountsDisabled() override;
   mojom::Renderer* GetRendererInterface() override;
+  mojom::RendererVariationsConfiguration* GetRendererVariationsConfiguration()
+      override;
 
   blink::mojom::CallStackGenerator* GetJavaScriptCallStackGeneratorInterface();
 
@@ -347,8 +350,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
 
   bool HostHasNotBeenUsed() override;
   bool IsSpare() const override;
-  void SetProcessLock(const IsolationContext& isolation_context,
-                      const ProcessLock& process_lock) override;
+  void SetProcessLock(const ProcessLock& process_lock) override;
   ProcessLock GetProcessLock() const override;
   bool IsProcessLockedToSiteForTesting() override;
   void BindCacheStorage(
@@ -380,6 +382,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
   void SetBatterySaverMode(bool battery_saver_mode_enabled) override;
   uint64_t GetPrivateMemoryFootprint() override;
   bool IsOnlyHostingPrerenderedFramesOrEmpty() override;
+  bool HasLoadingFrames() const override;
 
   void PauseSocketManagerForRenderFrameHost(
       const GlobalRenderFrameHostId& render_frame_host_id) override;
@@ -1626,6 +1629,8 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // This will be bound to |io_thread_host_impl_|.
   mojo::PendingReceiver<mojom::ChildProcessHost> child_host_pending_receiver_;
   mojo::AssociatedRemote<mojom::Renderer> renderer_interface_;
+  mojo::AssociatedRemote<mojom::RendererVariationsConfiguration>
+      renderer_variations_configuration_;
   mojo::Remote<blink::mojom::CallStackGenerator>
       javascript_call_stack_generator_interface_;
   mojo::AssociatedReceiver<mojom::RendererHost> renderer_host_receiver_{this};

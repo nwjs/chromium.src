@@ -46,14 +46,15 @@ class CORE_EXPORT TextTrackCue : public EventTarget {
 
  public:
   static const AtomicString& CueShadowPseudoId() {
-    DEFINE_STATIC_LOCAL(const AtomicString, cue, ("cue"));
+    DEFINE_STATIC_LOCAL(const AtomicString, cue,
+                        (AtomicString::FromLiteral<"cue">()));
     return cue;
   }
 
   ~TextTrackCue() override = default;
 
   TextTrack* track() const;
-  void SetTrack(TextTrack*);
+  virtual void SetTrack(TextTrack*);
 
   Node* Owner() const;
 

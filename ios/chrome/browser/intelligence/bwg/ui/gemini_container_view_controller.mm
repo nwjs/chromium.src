@@ -70,6 +70,10 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
                     selector:@selector(keyboardWillShow:)
                         name:UIKeyboardWillShowNotification
                       object:nil];
+  [defaultCenter addObserver:self
+                    selector:@selector(keyboardDidHide:)
+                        name:UIKeyboardDidHideNotification
+                      object:nil];
 
   _geminiContentView = [[UIView alloc] init];
   _geminiContentView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -190,7 +194,7 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   return contentViewHeight == 0 ? 0 : contentViewHeight + 2 * padding;
 }
 
-// TODO(crbug.com/532204179): Push the minimized height alongside the compact
+// TODO(crbug.com/581337477): Push the minimized height alongside the compact
 // height so the minimized detent stays in sync with header height changes.
 - (CGFloat)actuationMinimizedDetentHeight {
   return
@@ -215,7 +219,7 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
 
 // Returns the container height needed to fit `worklogHeight`, accounting for
 // the insets applied around the worklog in `addWorklogSubviews`.
-// TODO(crbug.com/532204179): Move `kWorklogContainerInsets` into
+// TODO(crbug.com/581337610): Move `kWorklogContainerInsets` into
 // `ActuationWorklogViewController` so it reports padded heights directly.
 - (CGFloat)containerHeightForWorklogHeight:(CGFloat)worklogHeight {
   return worklogHeight + kWorklogContainerInsets.top +
@@ -272,6 +276,11 @@ constexpr NSDirectionalEdgeInsets kWorklogContainerInsets =
   UIViewAnimationCurve curve = static_cast<UIViewAnimationCurve>(
       [userInfo[UIKeyboardAnimationCurveUserInfoKey] integerValue]);
   [self.mutator containerKeyboardDidShowWithDuration:duration curve:curve];
+}
+
+// Called after the keyboard is hidden.
+- (void)keyboardDidHide:(NSNotification*)notification {
+  [self.mutator keyboardDidHide];
 }
 
 @end

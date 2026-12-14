@@ -21,6 +21,7 @@
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/unguessable_token.h"
+#include "build/build_config.h"
 #include "content/browser/browser_context_impl.h"
 #include "content/browser/browsing_instance.h"
 #include "content/browser/embedder_isolation_info.h"
@@ -757,6 +758,8 @@ TEST_F(SiteInstanceTest, GetOrCreateProcess) {
       SiteInstanceImpl::Create(browser_context.get()));
   RenderProcessHost* host1 = instance->GetOrCreateProcessForTesting();
   EXPECT_TRUE(host1 != nullptr);
+  EXPECT_EQ(1u, ChildProcessSecurityPolicyImpl::GetInstance()
+                    ->BrowsingInstanceIdCountForTesting(host1->GetID()));
 
   // Ensure that GetOrCreateProcess returns a process.
   scoped_refptr<SiteInstanceImpl> instance2(
@@ -797,6 +800,8 @@ TEST_F(SiteInstanceTest, GetOrCreateProcessForGuest) {
 
   auto* host = instance->GetOrCreateProcessForTesting();
   EXPECT_TRUE(host != nullptr);
+  EXPECT_EQ(1u, ChildProcessSecurityPolicyImpl::GetInstance()
+                    ->BrowsingInstanceIdCountForTesting(host->GetID()));
 
   // The guest has an empty site URL, so the process should not be locked yet.
   EXPECT_TRUE(host->GetProcessLock().AllowsAnySite());
@@ -2592,7 +2597,16 @@ TEST_F(JitPolicyScopeTest, PolicyScopeUrlFollowsOriginAgentClusterHeader) {
 // ChromeContentBrowserClient::WillComputeSiteForNavigation()), the JITless
 // policy applies no matter what the Origin-Agent-Cluster header says, including
 // an explicit opt-out.
-TEST_F(JitPolicyScopeTest, JitlessExceptionAppliesRegardlessOfOacHeader) {
+// TODO(crbug.com/585637934): Fails on Android when run in a batch after
+// other tests; passes when retried alone.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_JitlessExceptionAppliesRegardlessOfOacHeader \
+  DISABLED_JitlessExceptionAppliesRegardlessOfOacHeader
+#else
+#define MAYBE_JitlessExceptionAppliesRegardlessOfOacHeader \
+  JitlessExceptionAppliesRegardlessOfOacHeader
+#endif
+TEST_F(JitPolicyScopeTest, MAYBE_JitlessExceptionAppliesRegardlessOfOacHeader) {
   // Mirror what the embedder does for a site with a JITless exception.
   ChildProcessSecurityPolicyImpl::GetInstance()->AddFutureIsolatedOrigins(
       {url::Origin::Create(jit_blocked_url())},

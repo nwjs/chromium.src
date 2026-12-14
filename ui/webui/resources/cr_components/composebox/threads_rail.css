@@ -11,6 +11,7 @@
  * #css_wrapper_metadata_end */
 
 :host {
+  --threads-rail-icon-size: 20px;
   background-color: var(--color-new-tab-page-threads-rail-background);
   display: block;
   height: 100%;
@@ -22,9 +23,14 @@
   cursor: e-resize;
   display: inline-flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
   height: 100%;
-  padding: 24px 12px 20px 12px;
+  padding: 30px 12px 20px 12px;
+}
+
+:host([suppress-pointer-hover_]) #rail,
+:host([suppress-pointer-hover_]) cr-icon-button {
+  pointer-events: none;
 }
 
 :host-context([dir='rtl']) #rail {
@@ -37,7 +43,7 @@
 }
 
 cr-icon-button {
-  --cr-icon-button-icon-size: 24px;
+  --cr-icon-button-icon-size: var(--threads-rail-icon-size);
   --cr-icon-button-size: 40px;
   --cr-icon-button-focus-outline-color: var(--threads-rail-focus-outline-color);
   --cr-icon-button-fill-color:
@@ -51,39 +57,19 @@ cr-icon-button {
   margin: 0;
 }
 
-cr-tooltip {
-  --paper-tooltip-duration-in: 150ms;
-  --paper-tooltip-duration-out: 150ms;
-  --paper-tooltip-opacity: 1;
-}
-
-cr-tooltip::part(tooltip) {
-  align-items: center;
-  border-radius: 4px;
-  box-shadow: var(--cr-elevation-2);
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 400;
-  gap: 8px;
-  justify-content: center;
-  line-height: 16px;
-  min-width: 0;
-  padding: 2px 6px;
-  white-space: nowrap;
-}
-
 #logoButton {
   --cr-icon-button-fill-color: transparent;
+  --cr-icon-button-icon-size: 26px;
   background-image:
-      url('//resources/cr_components/searchbox/icons/google_g_gradient.svg');
+      url(chrome://resources/cr_components/searchbox/icons/google_g_gradient.svg);
   background-position: center;
   background-repeat: no-repeat;
-  background-size: 24px;
+  background-size: 26px;
 }
 
 @media (forced-colors: active) {
   #logoButton {
     --cr-icon-image:
-        url('//resources/cr_components/searchbox/icons/google_g_gradient.svg');
+        url(chrome://resources/cr_components/searchbox/icons/google_g_gradient.svg);
   }
 }

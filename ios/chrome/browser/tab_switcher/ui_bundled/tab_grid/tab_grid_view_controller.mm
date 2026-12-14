@@ -1455,10 +1455,8 @@ NSUInteger GetPageIndexFromPage(TabGridPage page) {
   CGFloat bottomInset = 0;
   if (IsChromeNextIaEnabled() &&
       self.layoutState.appBarPosition == AppBarPosition::kBottom) {
-    UIView* appBar =
-        [self.layoutGuideCenter referencedViewUnderName:kAppBarGuide];
-    CGFloat appBarHeight = appBar.bounds.size.height;
-    bottomInset = appBarHeight + self.bottomToolbar.intrinsicContentSize.height;
+    bottomInset =
+        AppBarHeightPortrait() + self.bottomToolbar.intrinsicContentSize.height;
   } else {
     // The content inset of the tab grids must be modified so that the toolbars
     // do not obscure the tabs. This may change depending on orientation.
@@ -2198,6 +2196,14 @@ NSUInteger GetPageIndexFromPage(TabGridPage page) {
   [self updateAccessibilityElements];
 }
 
+- (void)willShowInactiveTabs {
+  [self updateAccessibilityElements];
+}
+
+- (void)willHideInactiveTabs {
+  [self updateAccessibilityElements];
+}
+
 #pragma mark - Accessibility
 
 // Updates the accessibility elements on the root view to enforce a logical
@@ -2211,7 +2217,8 @@ NSUInteger GetPageIndexFromPage(TabGridPage page) {
     return;
   }
 
-  if (self.tabGridState.visibleTabGroup != nullptr) {
+  if (self.tabGridState.visibleTabGroup != nullptr ||
+      self.tabGridState.inactiveTabsVisible) {
     self.view.accessibilityElements = nil;
     return;
   }

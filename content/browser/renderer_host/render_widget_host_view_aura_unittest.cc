@@ -15,6 +15,7 @@
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -111,6 +112,7 @@
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/ime/init/input_method_factory.h"
 #include "ui/base/ime/input_method.h"
+#include "ui/base/ime/input_method_observer.h"
 #include "ui/base/ime/mock_input_method.h"
 #include "ui/base/ime/mojom/text_input_state.mojom.h"
 #include "ui/base/ime/virtual_keyboard_controller.h"
@@ -361,8 +363,18 @@ class FakeRenderWidgetHostViewAura : public RenderWidgetHostViewAura {
     return RenderWidgetHostViewAura::CanSynchronizeVisualProperties();
   }
 
+  void SetBounds(const gfx::Rect& rect) override {
+    RenderWidgetHostViewAura::SetBounds(rect);
+    if (set_bounds_callback_) {
+      std::move(set_bounds_callback_).Run();
+    }
+  }
+
   bool use_real_should_skip_cursor_update_ = false;
   size_t can_synchronize_visual_properties_count_ = 0;
+  // If set, this runs at the end of the next SetBounds(), which is where
+  // UpdateLegacyWin() can run a nested message loop on Windows.
+  base::OnceClosure set_bounds_callback_;
   gfx::Size last_frame_size_;
   raw_ptr<FakeWindowEventDispatcher> dispatcher_;
 };
@@ -1067,8 +1079,7 @@ class RenderWidgetHostViewAuraOverscrollTest
   void ReleaseAndResetDispatchedMessages() {
     ReleaseTouchPoint(0);
     SendTouchEvent();
-    MockWidgetInputHandler::MessageVector events =
-        GetAndResetDispatchedMessages();
+    GetAndResetDispatchedMessages();
   }
 
   MockWidgetInputHandler::MessageVector ExpectGestureScrollEndForWheelScrolling(
@@ -1413,6 +1424,31 @@ TEST_F(RenderWidgetHostViewAuraTest, PopupClosesWhenParentMoves) {
   EXPECT_TRUE(observer.destroyed());
 }
 #endif
+
+// A popup can be closed in a nested message loop while InitAsPopup() sets its
+// bounds, e.g. because its parent loses focus. It must not be deleted until
+// InitAsPopup() returns, or be initialized any further, e.g. shown.
+TEST_F(RenderWidgetHostViewAuraTest, PopupClosedWhileSettingBounds) {
+  parent_view_->SetBounds(gfx::Rect(10, 10, 400, 400));
+  parent_view_->Focus();
+  EXPECT_TRUE(parent_view_->HasFocus());
+
+  FakeRenderWidgetHostViewAura* popup = view_;
+  widget_host_ = nullptr;  // Deleted when the popup is closed.
+  view_ = nullptr;         // Deleted when InitAsPopup() returns.
+  std::optional<TestWindowObserver> observer;
+  popup->set_bounds_callback_ = base::BindLambdaForTesting([&]() {
+    observer.emplace(popup->GetNativeView());
+    parent_view_->OnWindowFocused(/*gained_focus=*/nullptr,
+                                  parent_view_->GetNativeView());
+    EXPECT_TRUE(popup->destroy_pending());
+  });
+
+  popup->SetWidgetType(WidgetType::kPopup);
+  popup->InitAsPopup(parent_view_, gfx::Rect(10, 10, 100, 100),
+                     gfx::Rect(10, 10, 1, 1));
+  EXPECT_TRUE(observer->destroyed());
+}
 
 // Checks that IME-composition-event state is maintained correctly.
 TEST_F(RenderWidgetHostViewAuraTest, SetCompositionText) {
@@ -1864,6 +1900,63 @@ TEST_F(RenderWidgetHostViewAuraTest,
         << "Failed for DomCode: "
         << ui::KeycodeConverter::DomCodeToCodeString(dom_code);
   }
+}
+
+TEST_F(RenderWidgetHostViewAuraTest, KeyEventRoutingWithLockKeyboard) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(features::kSystemKeyboardLock);
+
+  InitViewForFrame(parent_view_->GetNativeView());
+  view_->ShowWithVisibility(PageVisibilityState::kVisible);
+
+  aura::WindowTreeHost* host = view_->GetNativeView()->GetHost();
+  ASSERT_TRUE(host);
+  EXPECT_FALSE(view_->IsKeyboardLocked());
+  EXPECT_FALSE(host->IsKeyLocked(ui::DomCode::US_A));
+
+  ASSERT_TRUE(
+      view_->LockKeyboard(base::flat_set<ui::DomCode>{ui::DomCode::US_A}));
+  EXPECT_TRUE(view_->IsKeyboardLocked());
+  EXPECT_TRUE(host->IsKeyLocked(ui::DomCode::US_A));
+  EXPECT_FALSE(host->IsKeyLocked(ui::DomCode::US_B));
+
+  // Locked key skips the prehandler and is sent to the input handler.
+  ui::KeyEvent locked_key_event(
+      ui::EventType::kKeyPressed,
+      ui::DomCodeToUsLayoutKeyboardCode(ui::DomCode::US_A), ui::DomCode::US_A,
+      ui::EF_NONE);
+  view_->OnKeyEvent(&locked_key_event);
+  ASSERT_FALSE(render_widget_host_delegate()->last_keyboard_event());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !widget_host_->input_handler()->dispatched_messages().empty();
+  }));
+  auto events = GetAndResetDispatchedMessages();
+  ASSERT_FALSE(events.empty());
+  ASSERT_TRUE(events[0]->ToEvent());
+  const blink::WebKeyboardEvent* blink_key_event =
+      static_cast<const blink::WebKeyboardEvent*>(
+          &events[0]->ToEvent()->Event()->Event());
+  EXPECT_EQ(locked_key_event.key_code(), blink_key_event->windows_key_code);
+  EXPECT_EQ(
+      ui::KeycodeConverter::DomCodeToNativeKeycode(locked_key_event.code()),
+      blink_key_event->native_key_code);
+
+  // Unlocked key passes through the prehandler.
+  ui::KeyEvent unlocked_key_event(
+      ui::EventType::kKeyPressed,
+      ui::DomCodeToUsLayoutKeyboardCode(ui::DomCode::US_B), ui::DomCode::US_B,
+      ui::EF_NONE);
+  view_->OnKeyEvent(&unlocked_key_event);
+  const input::NativeWebKeyboardEvent* prehandled_event =
+      render_widget_host_delegate()->last_keyboard_event();
+  ASSERT_TRUE(prehandled_event);
+  EXPECT_EQ(unlocked_key_event.key_code(), prehandled_event->windows_key_code);
+
+  // Unlocking clears both RenderWidgetHostViewEventHandler and WindowTreeHost
+  // lock state.
+  view_->UnlockKeyboard();
+  EXPECT_FALSE(view_->IsKeyboardLocked());
+  EXPECT_FALSE(host->IsKeyLocked(ui::DomCode::US_A));
 }
 
 TEST_F(RenderWidgetHostViewAuraTest, TimerBasedWheelEventPhaseInfo) {
@@ -3564,6 +3657,8 @@ TEST_F(RenderWidgetHostViewAuraTest,
     view_->CreateUnboundedSurface(kSurfaceBounds, nullptr);
     UnboundedSurfaceWindow* surface = view_->GetUnboundedSurfaceWindow();
     ASSERT_TRUE(surface);
+    EXPECT_TRUE(surface->GetNativeWindow()->GetProperty(
+        aura::client::kAnimationsDisabledKey));
     EXPECT_EQ(wm::kShadowElevationDefault,
               surface->GetNativeWindow()->GetProperty(wm::kShadowElevationKey));
     surface->Dismiss();
@@ -6251,6 +6346,9 @@ class MockWindowEventTarget : public ui::WindowEventTarget {
                                LPARAM l_param,
                                bool* handled) override {
     handle_pointer_count_++;
+    if (on_handle_pointer_) {
+      on_handle_pointer_.Run(message);
+    }
     return S_OK;
   }
 
@@ -6300,6 +6398,7 @@ class MockWindowEventTarget : public ui::WindowEventTarget {
   void ApplyPanGestureScrollEnd(bool tranisitioning_to_pinch) override {}
 
   uint32_t handle_pointer_count_ = 0;
+  base::RepeatingCallback<void(unsigned int message)> on_handle_pointer_;
 };
 
 // On Windows, a native HWND (Chrome_RenderWidgetHostHWND) forwards mouse events
@@ -6431,6 +6530,47 @@ TEST_F(RenderWidgetHostViewAuraTest,
                                               0);
   legacy_render_widget_host_HWND()->OnPointer(WM_POINTERUP, pointer_id_a, 0);
   EXPECT_EQ(3, new_event_target.handle_pointer_count_);
+}
+
+// Ensures that if the view is hidden synchronously while handling
+// WM_POINTERDOWN, the rest of the pointer sequence is still routed to the
+// pre-hide WindowEventTarget and cleaned up on WM_POINTERUP.
+TEST_F(RenderWidgetHostViewAuraTest,
+       LegacyRenderWidgetHostHWNDHiddenDuringPointerDown) {
+  MockWindowEventTarget event_target;
+  auto prop_window_target = std::make_unique<ui::ViewProp>(
+      parent_view_->GetHostWindowHWND(),
+      ui::WindowEventTarget::kWin32InputEventTarget,
+      static_cast<ui::WindowEventTarget*>(&event_target));
+
+  InitViewForFrame(nullptr);
+  ParentHostView(view_, parent_view_);
+  view_->ShowWithVisibility(PageVisibilityState::kVisible);
+
+  event_target.on_handle_pointer_ =
+      base::BindLambdaForTesting([&](unsigned int message) {
+        if (message == WM_POINTERDOWN) {
+          view_->Hide();
+        }
+      });
+
+  const uint32_t pointer_id = 1;
+  legacy_render_widget_host_HWND()->OnPointer(WM_POINTERDOWN, pointer_id, 0);
+  legacy_render_widget_host_HWND()->OnPointer(WM_POINTERUP, pointer_id, 0);
+  EXPECT_EQ(2u, event_target.handle_pointer_count_);
+
+  view_->ShowWithVisibility(PageVisibilityState::kVisible);
+  legacy_render_widget_host_HWND()->OnPointer(WM_POINTERDOWN, pointer_id, 0);
+  legacy_render_widget_host_HWND()->OnPointer(WM_POINTERUP, pointer_id, 0);
+  EXPECT_EQ(4u, event_target.handle_pointer_count_);
+
+  // Once all pointers are up, hiding the view should not reroute subsequent
+  // pointer events to the pre-hide parent.
+  event_target.on_handle_pointer_.Reset();
+  view_->ShowWithVisibility(PageVisibilityState::kVisible);
+  view_->Hide();
+  legacy_render_widget_host_HWND()->OnPointer(WM_POINTERUPDATE, pointer_id, 0);
+  EXPECT_EQ(4u, event_target.handle_pointer_count_);
 }
 #endif
 
@@ -8172,6 +8312,88 @@ TEST_F(RenderWidgetHostViewAuraReentrantDestructionIME,
   ui::GestureEventDetails tap_details(ui::EventType::kGestureTap);
   ui::GestureEvent gesture_tap(10, 10, 0, ui::EventTimeForNow(), tap_details);
   target_view->OnGestureEvent(&gesture_tap);
+}
+
+using RenderWidgetHostViewAuraIMETest =
+    RenderWidgetHostViewAuraReentrantDestructionIME;
+
+// Regression test for crbug.com/574410501: during a cross-RenderFrameHost
+// navigation, CommitPending() swaps the primary main frame to the incoming
+// RenderWidgetHostViewAura and focuses it before UnloadOldFrame() clears
+// TextInputManager::active_view_ for the outgoing view. Verify that when the
+// outgoing (now non-primary) view subsequently deactivates, the focused
+// incoming view dispatches OnTextInputTypeChanged(TEXT_INPUT_TYPE_NONE) to the
+// InputMethod so any open virtual keyboard is dismissed.
+TEST_F(RenderWidgetHostViewAuraIMETest, DeactivatingOldPrimaryNotifiesIME) {
+  class RecordingInputMethodObserver : public ui::InputMethodObserver {
+   public:
+    void OnFocus() override {}
+    void OnBlur() override {}
+    void OnCaretBoundsChanged(const ui::TextInputClient* client) override {}
+    void OnTextInputStateChanged(const ui::TextInputClient* client) override {
+      notifications.emplace_back(client, client ? client->GetTextInputType()
+                                                : ui::TEXT_INPUT_TYPE_NONE);
+    }
+    void OnInputMethodDestroyed(const ui::InputMethod* input_method) override {}
+
+    std::vector<std::pair<const ui::TextInputClient*, ui::TextInputType>>
+        notifications;
+  };
+
+  InitViewForFrame(nullptr);
+  ParentHostView(view_, parent_view_);
+
+  MockRenderWidgetHostDelegate* delegate = render_widget_host_delegate();
+  TextInputManager* manager = GetTextInputManager(view_);
+
+  // 1) `view_` is the focused primary main frame widget with an active search
+  // input (e.g. chrome://os-settings/ search box).
+  delegate->set_primary_main_frame_widget(widget_host_);
+  delegate->set_focused_widget(widget_host_);
+  view_->OnWindowFocused(view_->GetNativeView(), nullptr);
+  ASSERT_EQ(view_.get(), input_method_->GetTextInputClient());
+
+  ui::mojom::TextInputState search_state;
+  search_state.type = ui::TEXT_INPUT_TYPE_SEARCH;
+  manager->UpdateTextInputState(view_, search_state);
+  ASSERT_EQ(view_.get(), manager->active_view_for_testing());
+  ASSERT_EQ(ui::TEXT_INPUT_TYPE_SEARCH, view_->GetTextInputType());
+
+  // 2) Create speculative `new_view` after `view_` is already active, then
+  // simulate CommitPending(): `new_host` becomes the primary main frame and
+  // `new_view` gains Aura focus while `active_view_` still points to `view_`.
+  auto* new_host = MockRenderWidgetHostImpl::Create(
+      GetFrameTree(), delegate, site_instance_group_->GetSafeRef(),
+      process_host_->GetNextRoutingID(), /*hidden=*/false);
+  auto* new_view = new FakeRenderWidgetHostViewAura(new_host);
+  new_view->InitAsChild(nullptr);
+  ParentHostView(new_view, parent_view_);
+  ASSERT_EQ(manager, GetTextInputManager(new_view));
+
+  delegate->set_primary_main_frame_widget(new_host);
+  delegate->set_focused_widget(new_host);
+  view_->OnWindowFocused(new_view->GetNativeView(), view_->GetNativeView());
+  new_view->OnWindowFocused(new_view->GetNativeView(), view_->GetNativeView());
+  ASSERT_EQ(new_view, input_method_->GetTextInputClient());
+  ASSERT_EQ(ui::TEXT_INPUT_TYPE_SEARCH, new_view->GetTextInputType());
+  ASSERT_FALSE(manager->IsViewFocused(view_));
+
+  // 3) Simulate UnloadOldFrame() -> DidEnterBackForwardCache(`view_`) clearing
+  // `active_view_`. `new_view` must notify the InputMethod that its
+  // TextInputType transitioned from SEARCH to NONE.
+  RecordingInputMethodObserver observer;
+  input_method_->AddObserver(&observer);
+  manager->DidEnterBackForwardCache(view_);
+  input_method_->RemoveObserver(&observer);
+
+  EXPECT_EQ(nullptr, manager->active_view_for_testing());
+  EXPECT_EQ(ui::TEXT_INPUT_TYPE_NONE, new_view->GetTextInputType());
+  ASSERT_EQ(1u, observer.notifications.size());
+  EXPECT_EQ(new_view, observer.notifications[0].first);
+  EXPECT_EQ(ui::TEXT_INPUT_TYPE_NONE, observer.notifications[0].second);
+
+  delegate->set_primary_main_frame_widget(std::nullopt);
+  DestroyView(new_view);
 }
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)

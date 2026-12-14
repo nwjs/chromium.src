@@ -601,6 +601,8 @@ if (is_win || (is_linux && !is_component_build)) {
 
     sources = [ "app/chrome_exe_main_mac.c" ]
 
+    configs -= [ "//build/config/sanitizers:alloc_token" ]
+
     deps = [
       "//base:compiler_specific",
       "//build:branding_buildflags",
@@ -1394,6 +1396,7 @@ if (is_win || (is_linux && !is_component_build)) {
     deps = [
       ":dependencies",
       "//build:chromeos_buildflags",
+      "//chrome/app:chrome_crash_user_streams",
       "//chrome/app:command_ids",
       "//chrome/browser:chrome_browser_application_mac",
       "//chrome/browser:chrome_content_browser_client",
@@ -1466,7 +1469,6 @@ if (is_win || (is_linux && !is_component_build)) {
       ":widevine_cdm_library",
       "//chrome/browser/resources/media/mei_preload:component_bundle",
       "//chrome/browser/web_applications/isolated_web_apps/key_distribution/preload:component_bundle",
-      "//components/privacy_sandbox/privacy_sandbox_attestations/preload:component_bundle",
     ]
 
     if (is_chrome_branded) {
@@ -1660,26 +1662,11 @@ if (is_win || (is_linux && !is_component_build)) {
         ":chrome_framework",
         ":chrome_dump_syms",
         "//components/crash/core/app:chrome_crashpad_handler",
+        "//third_party/angle:libEGL",
+        "//third_party/angle:libGLESv2",
         "//third_party/crashpad/crashpad/handler:crashpad_handler",
         "//third_party/swiftshader/src/Vulkan:swiftshader_libvulkan",
-        "//third_party/vulkan-loader/src:libvulkan",
       ]
-
-      # Because nw_sym_archive explicitly lists the ANGLE .dylibs in sources
-      # (via _chrome_symbols_sources), it must depend directly on the targets
-      # generating them to satisfy GN/analyze. With use_static_angle the
-      # dylibs come from the dummy targets in //ui/gl instead of //third_party/angle.
-      if (use_static_angle) {
-        deps += [
-          "//ui/gl:dummy_libEGL",
-          "//ui/gl:dummy_libGLESv2",
-        ]
-      } else {
-        deps += [
-          "//third_party/angle:libEGL",
-          "//third_party/angle:libGLESv2",
-        ]
-      }
       foreach(helper_params, chrome_mac_helpers) {
         deps += [ ":chrome_helper_app_${helper_params[0]}" ]
       }
@@ -2243,6 +2230,9 @@ if (enable_separate_renderer_binary) {
 
       defines = [ "BUILDING_CHROME_RENDERER" ]
       deps = _chrome_renderer_deps + [ "//chrome/child" ]
+      if (is_mac) {
+        deps += [ "//chrome/app:chrome_crash_user_streams" ]
+      }
       if (is_win) {
         deps += [
           ":chrome_renderer_dll_version",
@@ -2265,6 +2255,7 @@ if (enable_separate_renderer_binary) {
                 ]
       defines = [ "BUILDING_CHROME_RENDERER" ]
       deps = _chrome_renderer_deps + [
+               "//chrome/app:chrome_crash_user_streams",
                "//chrome/child",
                "//sandbox/linux:sandbox_services",
              ]

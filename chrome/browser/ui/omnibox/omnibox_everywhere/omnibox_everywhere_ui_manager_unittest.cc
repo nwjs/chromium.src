@@ -47,6 +47,8 @@
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/common/drop_data.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/mojom/themes.mojom.h"
@@ -450,7 +452,7 @@ TEST_F(OmniboxEverywhereUIManagerTest, SmallLoomniboxBounds) {
   EXPECT_EQ(
       widget->GetWindowBoundsInScreen(),
       gfx::Rect(
-          696, 464,
+          732, 464,
           omnibox_everywhere::OmniboxEverywhereUIManager::kPopupSmallFixedWidth,
           omnibox_everywhere::OmniboxEverywhereUIManager::
               kDefaultRestingHeight));
@@ -489,7 +491,7 @@ TEST_F(OmniboxEverywhereUIManagerTest, DynamicSizingBounds_PersistentMode) {
 
   const gfx::Rect initial_bounds = widget->GetWindowBoundsInScreen();
   EXPECT_EQ(initial_bounds,
-            gfx::Rect(688, 464,
+            gfx::Rect(724, 464,
                       omnibox_everywhere::OmniboxEverywhereUIManager::
                           kDynamicPopupSmallFixedWidth,
                       omnibox_everywhere::OmniboxEverywhereUIManager::
@@ -1565,7 +1567,8 @@ TEST_F(OmniboxEverywhereUIManagerTest, DismissBypassedDuringDrivePicker) {
   EXPECT_TRUE(base::test::RunUntil([&]() { return !widget->IsVisible(); }));
 }
 
-TEST_F(OmniboxEverywhereUIManagerTest, CloseDestroysWidgetWhenChooserOpen) {
+TEST_F(OmniboxEverywhereUIManagerTest,
+       CloseCancelsModalAndHidesWidgetWhenChooserOpen) {
   auto ui_manager = CreateUIManager();
 
   ui_manager->ShowForProfile(&profile_, GetContext());
@@ -1574,22 +1577,27 @@ TEST_F(OmniboxEverywhereUIManagerTest, CloseDestroysWidgetWhenChooserOpen) {
 
   // Open file chooser.
   ui_manager->OnFileChooserOpened();
+  EXPECT_TRUE(ui_manager->HasOpenModalDialog());
 
-  // Close() while file chooser is open should destroy widget to prevent
-  // orphaned modals.
+  // Close() while file chooser is open cancels open modal state and hides the
+  // widget while preserving the widget and its WebContents.
   ui_manager->Close();
-  EXPECT_FALSE(ui_manager->widget());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_FALSE(ui_manager->HasOpenModalDialog());
 }
 
 // Regression test for crbug.com/567673370: Close() can run inside a call on the
 // WebContents itself (e.g. OpenURLFromTab), so with a modal open it must
-// destroy only the widget and keep the contents.
+// cancel open modal state and hide the widget while keeping both the widget and
+// the WebContents alive.
 TEST_F(OmniboxEverywhereUIManagerTest,
-       CloseWithModalOpenDestroysWidgetButKeepsContents) {
+       CloseWithModalOpenCancelsModalAndKeepsWidgetAndContents) {
   auto ui_manager = CreateUIManager();
 
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
+  views::Widget* widget = ui_manager->widget();
+  ASSERT_TRUE(widget);
   WebUIContentsWrapper* contents_wrapper =
       ui_manager->contents_wrapper_for_testing();
   ASSERT_TRUE(contents_wrapper);
@@ -1599,15 +1607,17 @@ TEST_F(OmniboxEverywhereUIManagerTest,
   ui_manager->OnDrivePickerOpened();
   ui_manager->Close();
 
-  EXPECT_FALSE(ui_manager->widget());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_FALSE(widget->IsVisible());
   EXPECT_FALSE(ui_manager->IsModalOpenForTesting(Modal::kDrivePicker));
   EXPECT_EQ(ui_manager->contents_wrapper_for_testing(), contents_wrapper);
   EXPECT_EQ(ui_manager->web_contents(), web_contents);
   EXPECT_FALSE(web_contents->ShouldIgnoreInputEventsForTesting());
 
-  // The next show creates a new widget around the same contents.
+  // The next show re-activates the existing widget and contents.
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_TRUE(widget->IsVisible());
   EXPECT_EQ(ui_manager->web_contents(), web_contents);
 
   ui_manager->Shutdown();
@@ -1671,7 +1681,10 @@ TEST_F(OmniboxEverywhereUIManagerTest,
 // cannot latch onto the held button (b/576129731). The suppression must end as
 // soon as the press ends, and must never outlive the widget.
 TEST_F(OmniboxEverywhereUIManagerTest,
-       PreThresholdDragHoldSuppressesRendererDataDrags) {
+       LegacyPreThresholdDragHoldSuppressesRendererDataDrags) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      omnibox::kOmniboxEverywherePreHandleMouseDrag);
   auto ui_manager = CreateUIManager();
   ui_manager->ShowForProfile(&profile_, GetContext());
   ASSERT_TRUE(ui_manager->widget());
@@ -1803,6 +1816,66 @@ TEST_F(OmniboxEverywhereUIManagerTest,
   EXPECT_FALSE(is_suppressed());
 }
 #endif  // BUILDFLAG(IS_WIN)
+
+// The manager must end a pending drag whenever the release may not reach it:
+// on deactivation, demotion, hiding, and when a modal blocks input.
+TEST_F(OmniboxEverywhereUIManagerTest, PendingDragEndsWithWidgetLifecycle) {
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kOmniboxEverywherePreHandleMouseDrag);
+  auto ui_manager = CreateUIManager();
+  ui_manager->ShowForProfile(&profile_, GetContext());
+  ASSERT_TRUE(ui_manager->widget());
+
+  std::vector<blink::mojom::DraggableRegionPtr> regions;
+  auto drag_region = blink::mojom::DraggableRegion::New();
+  drag_region->bounds = gfx::Rect(0, 0, 800, 600);
+  drag_region->draggable = true;
+  regions.push_back(std::move(drag_region));
+  ui_manager->DraggableRegionsChanged(regions, nullptr);
+
+  // Sends a left-button `type` event at (`x`, 10). Returns whether it was
+  // hidden from the renderer.
+  auto send = [&](blink::WebInputEvent::Type type, int x) {
+    blink::WebMouseEvent event(type, blink::WebInputEvent::kLeftButtonDown,
+                               base::TimeTicks::Now());
+    event.button = blink::WebMouseEvent::Button::kLeft;
+    event.SetPositionInWidget(x, 10);
+    const gfx::Point origin =
+        ui_manager->widget()->GetWindowBoundsInScreen().origin();
+    event.SetPositionInScreen(origin.x() + x, origin.y() + 10);
+    return ui_manager->PreHandleMouseEvent(event);
+  };
+  auto press = [&] { send(blink::WebInputEvent::Type::kMouseDown, 10); };
+  // A move past the drag threshold starts a drag only while a press is
+  // pending.
+  auto starts_drag = [&] {
+    return send(blink::WebInputEvent::Type::kMouseMove, 60);
+  };
+
+  press();
+  EXPECT_TRUE(starts_drag());
+  ui_manager->OnWidgetActivationChanged(ui_manager->widget(), false);
+
+  press();
+  ui_manager->OnWidgetActivationChanged(ui_manager->widget(), false);
+  EXPECT_FALSE(starts_drag());
+
+  press();
+  ui_manager->Demote();
+  EXPECT_FALSE(starts_drag());
+
+  press();
+  ui_manager->Close();
+  EXPECT_FALSE(starts_drag());
+
+  ui_manager->ShowForProfile(&profile_, GetContext());
+  ASSERT_TRUE(ui_manager->widget());
+  press();
+  ui_manager->OnFileChooserOpened();
+  EXPECT_FALSE(starts_drag());
+
+  ui_manager->Shutdown();
+}
 
 TEST_F(OmniboxEverywhereUIManagerTest,
        NonDraggableRegionTakesPrecedenceOverSubsequentDraggableRegion) {
@@ -1944,8 +2017,8 @@ TEST_F(OmniboxEverywhereUIManagerTest,
   EXPECT_EQ(contents_view->context_menu_controller(),
             ui_manager->context_menu_controller_for_testing());
 
-  // Shutdown() calls DestroyWidget(), which posts the widget for deferred
-  // deletion. Before the task queue drains, the WebView's context menu
+  // Shutdown() calls DestroyWidgetAndWebContents(), which posts the widget for
+  // deferred deletion. Before the task queue drains, the WebView's context menu
   // controller pointer must already be cleared so it cannot dangle if the
   // manager is destroyed first.
   ui_manager->Shutdown();
@@ -2408,28 +2481,36 @@ TEST_F(OmniboxEverywhereUIManagerTest,
 }
 
 TEST_F(OmniboxEverywhereUIManagerTest,
-       CleanUpWidgetOnMostVisitedPrefChangeWhenHidden) {
+       KeepPaintingOnMostVisitedPrefChangeWhenHidden) {
   profile_.GetPrefs()->SetBoolean(ntp_prefs::kNtpCustomLinksVisible, true);
   auto ui_manager = CreateUIManager();
 
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
-  EXPECT_TRUE(ui_manager->widget()->IsVisible());
+  views::Widget* widget = ui_manager->widget();
+  ASSERT_TRUE(widget);
+  EXPECT_TRUE(widget->IsVisible());
 
-  // Hide the widget.
+  // Hide the widget and advance past the initial post-hide capture window.
   ui_manager->Close();
-  EXPECT_FALSE(ui_manager->widget()->IsVisible());
-  EXPECT_TRUE(ui_manager->widget());
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  task_environment()->FastForwardBy(
+      omnibox_everywhere::OmniboxEverywhereUIManager::kPostHideCaptureDuration);
+  EXPECT_FALSE(ui_manager->web_contents()->IsBeingCaptured());
 
-  // Changing a most-visited pref while hidden should clean up the old widget to
-  // prevent stale frame buffer and tile flicker upon reopen.
+  // Changing a most-visited pref while hidden keeps the widget alive (so its
+  // position is preserved) and briefly keeps WebContents painting offscreen so
+  // Blink applies the Mojo update before the widget is next shown.
   profile_.GetPrefs()->SetBoolean(ntp_prefs::kNtpCustomLinksVisible, false);
-  EXPECT_FALSE(ui_manager->widget());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_TRUE(ui_manager->web_contents()->IsBeingCaptured());
 
-  // Showing again creates a fresh widget with the updated preferences.
+  // Showing again reuses the existing widget and stops the offscreen capture.
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
-  EXPECT_TRUE(ui_manager->widget()->IsVisible());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_TRUE(widget->IsVisible());
+  EXPECT_FALSE(ui_manager->web_contents()->IsBeingCaptured());
 
   ui_manager->Shutdown();
 }
@@ -2453,40 +2534,47 @@ TEST_F(OmniboxEverywhereUIManagerTest,
 }
 
 TEST_F(OmniboxEverywhereUIManagerTest,
-       CleanUpWidgetOnOmniboxEverywhereShowShortcutsPrefChangeWhenHidden) {
+       KeepPaintingOnOmniboxEverywhereShowShortcutsPrefChangeWhenHidden) {
   auto ui_manager = CreateUIManager();
 
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
-  EXPECT_TRUE(ui_manager->widget()->IsVisible());
+  views::Widget* widget = ui_manager->widget();
+  ASSERT_TRUE(widget);
+  EXPECT_TRUE(widget->IsVisible());
 
-  // Hide the widget.
+  // Hide the widget and advance past the initial post-hide capture window.
   ui_manager->Close();
-  EXPECT_FALSE(ui_manager->widget()->IsVisible());
-  EXPECT_TRUE(ui_manager->widget());
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  task_environment()->FastForwardBy(
+      omnibox_everywhere::OmniboxEverywhereUIManager::kPostHideCaptureDuration);
+  EXPECT_FALSE(ui_manager->web_contents()->IsBeingCaptured());
 
-  // Changing profile show shortcuts pref while hidden should clean up the
-  // old widget.
+  // Changing profile show shortcuts pref while hidden keeps the widget alive
+  // and briefly keeps WebContents painting offscreen.
   profile_.GetPrefs()->SetInteger(
       omnibox_everywhere::prefs::kOmniboxEverywhereShowShortcuts,
       std::to_underlying(
           omnibox_everywhere::prefs::ShowShortcutsPrefValue::kDisabled));
-  EXPECT_FALSE(ui_manager->widget());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_TRUE(ui_manager->web_contents()->IsBeingCaptured());
 
   ui_manager->Shutdown();
 }
 
 // Regression test for crbug.com/579037685: changing a most-visited or shortcuts
 // preference while hidden can run synchronously inside a Mojo call on the
-// popup's WebContents (such as `MostVisitedHandler`), so it must destroy only
-// the widget while keeping `contents_wrapper_` alive.
+// popup's WebContents (such as `MostVisitedHandler`), so it must keep both the
+// widget and `contents_wrapper_` alive.
 TEST_F(OmniboxEverywhereUIManagerTest,
-       MostVisitedPrefChangeWhenHiddenDestroysWidgetButKeepsContents) {
+       MostVisitedPrefChangeWhenHiddenKeepsWidgetAndContents) {
   TestingProfile other_profile;
   auto ui_manager = CreateUIManager();
 
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
+  views::Widget* widget = ui_manager->widget();
+  ASSERT_TRUE(widget);
   ASSERT_TRUE(ui_manager->contents_wrapper_for_testing());
   ASSERT_TRUE(ui_manager->web_contents());
   base::WeakPtr<content::WebContents> first_profile_web_contents =
@@ -2498,33 +2586,33 @@ TEST_F(OmniboxEverywhereUIManagerTest,
     content::WebContents* web_contents = ui_manager->web_contents();
 
     ui_manager->Close();
-    ASSERT_TRUE(ui_manager->widget());
-    EXPECT_FALSE(ui_manager->widget()->IsVisible());
+    ASSERT_EQ(ui_manager->widget(), widget);
+    EXPECT_FALSE(widget->IsVisible());
 
     profile_.GetPrefs()->SetInteger(
         omnibox_everywhere::prefs::kOmniboxEverywhereShowShortcuts,
         std::to_underlying(
             omnibox_everywhere::prefs::ShowShortcutsPrefValue::kDisabled));
 
-    EXPECT_FALSE(ui_manager->widget());
+    EXPECT_EQ(ui_manager->widget(), widget);
     EXPECT_EQ(ui_manager->contents_wrapper_for_testing(), contents_wrapper);
     EXPECT_EQ(ui_manager->web_contents(), web_contents);
 
-    // Re-showing for the same profile wraps a fresh widget around the existing
+    // Re-showing for the same profile reuses the existing widget and
     // WebContents.
     ui_manager->ShowForProfile(&profile_, GetContext());
-    ASSERT_TRUE(ui_manager->widget());
+    EXPECT_EQ(ui_manager->widget(), widget);
     EXPECT_EQ(ui_manager->web_contents(), web_contents);
   }
 
-  // Destroying only the widget and then switching to a different profile must
-  // still replace the first profile's WebContents.
+  // Switching to a different profile must still replace the first profile's
+  // widget and WebContents.
   ui_manager->Close();
   profile_.GetPrefs()->SetInteger(
       omnibox_everywhere::prefs::kOmniboxEverywhereShowShortcuts,
       std::to_underlying(
           omnibox_everywhere::prefs::ShowShortcutsPrefValue::kEnabled));
-  ASSERT_FALSE(ui_manager->widget());
+  ASSERT_EQ(ui_manager->widget(), widget);
   ASSERT_TRUE(first_profile_web_contents);
 
   ui_manager->ShowForProfile(&other_profile, GetContext());
@@ -2536,27 +2624,33 @@ TEST_F(OmniboxEverywhereUIManagerTest,
 }
 
 TEST_F(OmniboxEverywhereUIManagerTest,
-       CleanUpWidgetOnCustomLinksListPrefChangeWhenHidden) {
+       KeepPaintingOnCustomLinksListPrefChangeWhenHidden) {
   auto ui_manager = CreateUIManager();
 
   ui_manager->ShowForProfile(&profile_, GetContext());
-  ASSERT_TRUE(ui_manager->widget());
-  EXPECT_TRUE(ui_manager->widget()->IsVisible());
+  views::Widget* widget = ui_manager->widget();
+  ASSERT_TRUE(widget);
+  EXPECT_TRUE(widget->IsVisible());
 
-  // Hide the widget.
+  // Hide the widget and advance past the initial post-hide capture window.
   ui_manager->Close();
-  EXPECT_FALSE(ui_manager->widget()->IsVisible());
-  EXPECT_TRUE(ui_manager->widget());
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  task_environment()->FastForwardBy(
+      omnibox_everywhere::OmniboxEverywhereUIManager::kPostHideCaptureDuration);
+  EXPECT_FALSE(ui_manager->web_contents()->IsBeingCaptured());
 
   // Updating custom links (e.g. shortcut added, deleted, or reordered) while
-  // hidden should clean up the old widget to prevent stale frame buffer and
-  // tile flicker upon reopen.
+  // hidden keeps the widget alive and briefly keeps WebContents painting
+  // offscreen to prevent tile flicker upon reopen.
   {
     ScopedListPrefUpdate update(profile_.GetPrefs(),
                                 ntp_tiles::prefs::kCustomLinksList);
     update->Append("https://example.com");
   }
-  EXPECT_FALSE(ui_manager->widget());
+  EXPECT_EQ(ui_manager->widget(), widget);
+  EXPECT_FALSE(widget->IsVisible());
+  EXPECT_TRUE(ui_manager->web_contents()->IsBeingCaptured());
 
   ui_manager->Shutdown();
 }
@@ -2691,6 +2785,14 @@ TEST_F(OmniboxEverywhereUIManagerTest,
   views::Widget* disclosure_widget =
       ui_manager->disclosure_dialog_widget_for_testing();
   ASSERT_TRUE(disclosure_widget);
+  EXPECT_EQ(
+      widget->GetColorProvider()->GetColor(kColorNewTabPageBackground),
+      disclosure_widget->GetColorProvider()->GetColor(
+          ui::kColorDialogBackground));
+  EXPECT_EQ(
+      widget->GetColorProvider()->GetColor(kColorNewTabPageBackground),
+      disclosure_widget->GetColorProvider()->GetColor(
+          ui::kColorBubbleBackground));
 
   // Simulating deactivation while screenshare disclosure dialog is open
   // should NOT destroy or hide the widget.
@@ -3751,6 +3853,16 @@ TEST_F(OmniboxEverywhereUIManagerTest,
     EXPECT_FALSE(key.user_color.has_value());
     EXPECT_FALSE(key.scheme_variant.has_value());
     EXPECT_EQ(nullptr, key.custom_theme.get());
+    const ui::ColorProvider* cp = w->GetColorProvider();
+    EXPECT_EQ(cp->GetColor(kColorNewTabPageBackground),
+              cp->GetColor(ui::kColorMenuBackground));
+    EXPECT_EQ(cp->GetColor(kColorNewTabPageBackground),
+              cp->GetColor(ui::kColorDialogBackground));
+    EXPECT_EQ(cp->GetColor(kColorNewTabPageBackground),
+              cp->GetColor(ui::kColorBubbleBackground));
+    EXPECT_EQ(SK_AlphaOPAQUE,
+              SkColorGetA(cp->GetColor(
+                  kColorOmniboxComposeboxContextEntrypointBackground)));
   };
 
   theme_service->SetUserColorAndBrowserColorVariant(
@@ -3783,6 +3895,11 @@ TEST_F(OmniboxEverywhereUIManagerTest,
   EXPECT_NE(
       baseline_surface,
       ui_manager->widget()->GetColorProvider()->GetColor(ui::kColorSysSurface));
+  EXPECT_EQ(
+      ui_manager->widget()->GetColorProvider()->GetColor(
+          kColorOmniboxResultsBackground),
+      ui_manager->widget()->GetColorProvider()->GetColor(
+          ui::kColorMenuBackground));
 
   ui_manager->Shutdown();
 }
@@ -3827,16 +3944,19 @@ TEST_F(OmniboxEverywhereUIManagerVirtualDesktopTest,
   ui_manager->Shutdown();
 }
 
-// Tests that re-invoking recreates the widget at the same position, showing
-// the same `WebContents`, when it is on another virtual desktop.
+// Tests that re-invoking recreates the widget and `WebContents` at the same
+// position when the widget is on another virtual desktop.
 TEST_F(OmniboxEverywhereUIManagerVirtualDesktopTest,
        ReshowRecreatesWidgetOnOtherDesktop) {
   auto ui_manager = CreateUIManager();
   ui_manager->ShowForProfile(&profile_, GetContext());
   views::Widget* old_widget = ui_manager->widget();
   ASSERT_TRUE(old_widget);
-  content::WebContents* web_contents = ui_manager->web_contents();
-  ASSERT_TRUE(web_contents);
+  ASSERT_TRUE(ui_manager->web_contents());
+  // Use a WeakPtr rather than comparing raw pointers, since the new
+  // `WebContents` can be allocated at the address of the destroyed one.
+  base::WeakPtr<content::WebContents> old_web_contents =
+      ui_manager->web_contents()->GetWeakPtr();
   gfx::Rect bounds = old_widget->GetWindowBoundsInScreen();
   bounds.Offset(10, 10);
   old_widget->SetBounds(bounds);
@@ -3850,11 +3970,12 @@ TEST_F(OmniboxEverywhereUIManagerVirtualDesktopTest,
   EXPECT_NE(old_widget, new_widget);
   EXPECT_TRUE(new_widget->IsVisible());
   EXPECT_EQ(bounds.origin(), new_widget->GetRestoredBounds().origin());
-  EXPECT_EQ(web_contents, ui_manager->web_contents());
+  EXPECT_FALSE(old_web_contents);
+  ASSERT_TRUE(ui_manager->web_contents());
   auto* web_view = views::AsViewClass<views::WebView>(
       ui_manager->widget_delegate()->GetContentsView());
   ASSERT_TRUE(web_view);
-  EXPECT_EQ(web_contents, web_view->web_contents());
+  EXPECT_EQ(ui_manager->web_contents(), web_view->web_contents());
 
   ui_manager->Shutdown();
 }
@@ -3890,10 +4011,10 @@ TEST_F(OmniboxEverywhereUIManagerVirtualDesktopTest,
 }
 
 // Tests that recreating a demoted persistent widget on another virtual desktop
-// preserves the active FRE session rather than unlatching or counting a second
-// impression.
+// recreates its WebContents and ends the active FRE session, so the next
+// impression is counted.
 TEST_F(OmniboxEverywhereUIManagerVirtualDesktopTest,
-       ReshowDemotedWidgetOnOtherDesktopPreservesFreSession) {
+       ReshowDemotedWidgetOnOtherDesktopStartsNewFreSession) {
   if (g_browser_process && g_browser_process->local_state()) {
     g_browser_process->local_state()->SetBoolean(
         prefs::kOmniboxEverywhereEphemeralModel, false);
@@ -3916,14 +4037,12 @@ TEST_F(OmniboxEverywhereUIManagerVirtualDesktopTest,
   ui_manager->ShowForProfile(&profile_, GetContext());
   ASSERT_NE(old_widget, ui_manager->widget());
 
-  // Re-invoking on another virtual desktop keeps the same FRE session open.
+  // Re-invoking on another virtual desktop recreates the WebContents and starts
+  // a new FRE session.
   service->fre_controller()->IncrementImpression(FreStage::kIntroModal);
-  EXPECT_EQ(1, prefs->GetInteger(prefs::kFreIntroImpressionCount));
+  EXPECT_EQ(2, prefs->GetInteger(prefs::kFreIntroImpressionCount));
 
-  // Explicitly closing ends the FRE session so the next open counts a new
-  // impression.
-  ui_manager->Close();
-  ui_manager->ShowForProfile(&profile_, GetContext());
+  // Further impressions in the new session are not counted again.
   service->fre_controller()->IncrementImpression(FreStage::kIntroModal);
   EXPECT_EQ(2, prefs->GetInteger(prefs::kFreIntroImpressionCount));
 

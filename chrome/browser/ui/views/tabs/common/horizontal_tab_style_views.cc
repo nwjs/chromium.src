@@ -22,9 +22,8 @@
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/themed_background.h"
-#include "chrome/browser/ui/views/tabs/tab.h"
+#include "chrome/browser/ui/views/tabs/common/tab_group_style.h"
 #include "chrome/browser/ui/views/tabs/tab/glow_hover_controller.h"
-#include "chrome/browser/ui/views/tabs/tab_group_underline.h"
 #include "chrome/grit/theme_resources.h"
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkPathBuilder.h"
@@ -575,29 +574,22 @@ float HorizontalTabStyleViews::GetSeparatorOpacity(bool for_layout,
       right_tab && right_tab->GetGroup().has_value() &&
       (!left_tab || left_tab->GetGroup() != right_tab->GetGroup());
 
-  const float shown_separator_opacity =
-      GetHoverInterpolatedSeparatorOpacity(for_layout, adjacent_tab);
-
   // Show the separator unless this tab is the first in the group and is next
-  // to it's own header.
+  // to its own header; a group header separates this tab from `adjacent_tab`.
   if (adjacent_to_header) {
     return (delegate_->GetGroup().has_value() && leading)
                ? 0.0f
-               : shown_separator_opacity;
+               : GetHoverInterpolatedSeparatorOpacity(for_layout, nullptr);
   }
+
+  const float shown_separator_opacity =
+      GetHoverInterpolatedSeparatorOpacity(for_layout, adjacent_tab);
 
   if (base::FeatureList::IsEnabled(tabs::kTabStripUnification)) {
     // When unification is enabled, tabs render trailing separators by default
     // to avoid double separators between tabs. Leading separators are only
     // rendered in certain scenarios.
     if (leading) {
-      // Between the pinned and unpinned tab containers when new pinned
-      // tab styling is disabled should show leading
-      if (!tabs::IsNewHorizontalPinnedTabStylingEnabled() && adjacent_tab &&
-          adjacent_tab->IsPinned() && !has_visible_background(adjacent_tab)) {
-        return shown_separator_opacity;
-      }
-
       // When the preceding item is a group header, show a leading separator.
       if (adjacent_tab && adjacent_tab->IsGroupCollapsed() &&
           adjacent_tab->GetGroup() != delegate_->GetGroup() &&
@@ -666,7 +658,7 @@ float HorizontalTabStyleViews::GetHoverOpacity() const {
 int HorizontalTabStyleViews::GetStrokeThickness() const {
   if (delegate_->GetGroup().has_value() && !delegate_->IsInFocusedGroup() &&
       delegate_->IsActive()) {
-    return TabGroupUnderline::kStrokeThickness;
+    return TabGroupStyle::GetUnderlineStrokeThickness();
   }
 
   if (delegate_->IsActive()) {
@@ -795,18 +787,20 @@ void HorizontalTabStyleViews::PaintTabBackgroundFill(
                      flags);
   }
 
-  if (fill_id.has_value()) {
+  BrowserWindowInterface* const browser_window =
+      fill_id.has_value() ? delegate_->GetBrowserWindowInterface() : nullptr;
+  const BrowserView* const browser_view =
+      browser_window ? BrowserView::GetBrowserViewForBrowser(browser_window)
+                     : nullptr;
+  // The theme image is aligned to the BrowserView, so it can't be painted
+  // without one (e.g. while the browser window is being created or torn
+  // down). Active and selected tabs still get their background color.
+  if (browser_view) {
     gfx::ScopedCanvas scale_scoper(canvas);
     canvas->sk_canvas()->scale(scale, scale);
     gfx::ImageSkia* image =
         delegate_->GetView()->GetThemeProvider()->GetImageSkiaNamed(
             fill_id.value());
-
-    BrowserWindowInterface* browser_window =
-        delegate_->GetBrowserWindowInterface();
-    BrowserView* browser_view =
-        browser_window ? BrowserView::GetBrowserViewForBrowser(browser_window)
-                       : nullptr;
     ThemedBackground::PaintThemeAlignedImage(canvas, delegate_->GetView(),
                                              browser_view, image);
   }
@@ -838,7 +832,7 @@ void HorizontalTabStyleViews::PaintBackgroundStroke(
     SkColor stroke_color) const {
   if (base::FeatureList::IsEnabled(tabs::kTabStripUnification) &&
       delegate_->GetGroup().has_value() && !delegate_->IsInFocusedGroup() &&
-      !delegate_->IsDragging()) {
+      !delegate_->IsDragging() && !delegate_->GetView()->layer()) {
     return;
   }
 

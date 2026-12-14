@@ -78,6 +78,10 @@ bool PointerLockController::HandleUserPressedEscape() {
   return false;
 }
 
+void PointerLockController::StartUserEscapeCooldown() {
+  last_user_escape_time_ = base::TimeTicks::Now();
+}
+
 void PointerLockController::HandleUserHeldEscape() {
   if (IsPointerLocked()) {
     ExitExclusiveAccessIfNecessary();

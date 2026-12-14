@@ -64,6 +64,7 @@ class OmniboxEverywhereContextMenuController
     kWritingDirectionLtr = 18,
     kWritingDirectionRtl = 19,
 #endif  // BUILDFLAG(IS_MAC)
+    kSendFeedback = 20,
   };
 
   class Delegate {
@@ -148,7 +149,8 @@ class OmniboxEverywhereContextMenuController
   void RunMenu(views::Widget* host_widget,
                const gfx::Rect& anchor_screen_rect,
                views::MenuAnchorPosition anchor_position,
-               ui::mojom::MenuSourceType source_type);
+               ui::mojom::MenuSourceType source_type,
+               int32_t run_types);
   void OnMenuClosed();
   void RunOverflowMenuClosedCallback();
   void ReleaseRunner();

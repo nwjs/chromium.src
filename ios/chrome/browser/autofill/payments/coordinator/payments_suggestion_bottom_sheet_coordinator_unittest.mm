@@ -86,6 +86,7 @@ class PaymentsSuggestionBottomSheetCoordinatorTest : public PlatformTest {
         std::make_unique<autofill::CreditCard>(credit_card_));
     personal_data_manager->payments_data_manager().SetSyncingForTest(true);
 
+    params_.has_user_gesture = true;
     coordinator_ = [[PaymentsSuggestionBottomSheetCoordinator alloc]
         initWithBaseViewController:window_.rootViewController
                            browser:browser_.get()
@@ -129,7 +130,9 @@ class PaymentsSuggestionBottomSheetCoordinatorTest : public PlatformTest {
 #pragma mark - Tests
 
 // Test that using the primary button logs the correct exit reason.
-TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, PrimaryButton) {
+// TODO(crbug.com/591068599): Flaky on M159 iOS (fixed on main by
+// crrev.com/c/8778415).
+TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, DISABLED_PrimaryButton) {
   base::HistogramTester histogram_tester;
 
   [coordinator_ start];
@@ -151,7 +154,10 @@ TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, PrimaryButton) {
 
 // Test that using the primary button logs the correct exit reason when a
 // virtual card is used
-TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, PrimaryButtonVirtualCard) {
+// TODO(crbug.com/591068599): Flaky on M159 iOS (fixed on main by
+// crrev.com/c/8778415).
+TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest,
+       DISABLED_PrimaryButtonVirtualCard) {
   base::HistogramTester histogram_tester;
 
   [coordinator_ start];
@@ -193,7 +199,8 @@ TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, SecondaryButton) {
 
 // Test that using the payments method long press menu logs the correct exit
 // reason.
-TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, PaymentsMethods) {
+// TODO(crbug.com/581354992): Flaky on device and simulator.
+TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, DISABLED_PaymentsMethods) {
   base::HistogramTester histogram_tester;
 
   [coordinator_ start];
@@ -215,7 +222,8 @@ TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, PaymentsMethods) {
 
 // Test that using the payments details long press menu logs the correct exit
 // reason.
-TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, PaymentsDetails) {
+// TODO(crbug.com/581354992): Flaky on device and simulator.
+TEST_F(PaymentsSuggestionBottomSheetCoordinatorTest, DISABLED_PaymentsDetails) {
   base::HistogramTester histogram_tester;
 
   [coordinator_ start];

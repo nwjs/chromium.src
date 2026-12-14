@@ -5,6 +5,7 @@
 /* #css_wrapper_metadata_start
  * #type=style-lit
  * #import=chrome://resources/cr_elements/cr_icons_lit.css.js
+ * #import=chrome://resources/cr_elements/cr_shared_vars.css.js
  * #import=chrome://omnibox-popup.top-chrome/shared/omnibox_popup_shared_style.css.js
  * #include=cr-icons-lit omnibox-popup-shared-style
  * #css_wrapper_metadata_end */
@@ -63,6 +64,12 @@
   margin-bottom: var(--alignment-inset-bottom);
 }
 
+:host([unbounded-supported_]:not([dropdown-is-visible])) {
+  --cr-searchbox-width: 100%;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
 :host(:not([dropdown-is-visible]):not([has-input-selection_]):not([is-logically-focused_])) #inputWrapper:hover:not(:focus-within) {
   cursor: text;
   background-color: var(--color-omnibox-results-background-hovered);
@@ -78,12 +85,41 @@
       inset 0 0 0 1px var(--cr-focus-outline-color);
 }
 
+/* In the location bar the WebView has the location bar's bounds, so an outset
+ * ring would be clipped. Draw the 2px ring inside instead. */
+:host([unbounded-supported_]:not([dropdown-is-visible])) #inputWrapper:focus-within,
+:host([unbounded-supported_][is-logically-focused_]:not([dropdown-is-visible])) #inputWrapper {
+  box-shadow: inset 0 0 0 2px var(--cr-focus-outline-color);
+}
+
 /* The compose button takes the focus ring's place while it has focus. With
  * the dropdown visible there is no focus ring, and #inputWrapper's box-shadow
  * is the popup's drop shadow, which stays. */
 :host(:not([dropdown-is-visible])) #inputWrapper:has(#composeButton:is(:focus-within, [has-virtual-focus])) {
   background-color: var(--color-location-bar-background, var(--color-omnibox-results-background-hovered));
   box-shadow: none;
+}
+
+/* Once the popup has painted, LocationBarView stops painting its native ring,
+ * so this is the only focus ring. Blink drops box-shadow in forced colors
+ * mode, so draw it as an outline there, also 1px outside and 1px inside the
+ * location bar boundary. */
+@media (forced-colors: active) {
+  :host(:not([dropdown-is-visible])) #inputWrapper:focus-within,
+  :host([is-logically-focused_]:not([dropdown-is-visible])) #inputWrapper {
+    outline: var(--cr-focus-outline-hcm);
+    outline-offset: -1px;
+  }
+
+  :host([unbounded-supported_]:not([dropdown-is-visible])) #inputWrapper:focus-within,
+  :host([unbounded-supported_][is-logically-focused_]:not([dropdown-is-visible])) #inputWrapper {
+    outline-offset: -2px;
+  }
+
+  :host(:not([dropdown-is-visible]))
+      #inputWrapper:has(#composeButton:is(:focus-within, [has-virtual-focus])) {
+    outline: none;
+  }
 }
 
 /* TODO(b/511199705): Widget is too wide when dropdown is visible. This is a
@@ -148,6 +184,20 @@
   width: 100%;
 }
 
+/* The user agent stylesheet sets visibility: hidden on
+ * [unbounded]:not(:unbounded). Keep #inputWrapper visible in the location bar
+ * while it is not popped out. */
+#inputWrapper[unbounded] {
+  visibility: visible;
+}
+
+:host([dropdown-is-visible]) #inputWrapper[unbounded] {
+  --cr-searchbox-shadow: var(--omnibox-webui-shadow);
+  inset-inline-start: calc(-1 * var(--alignment-inset-horizontal));
+  top: calc(-1 * var(--alignment-inset-top));
+  width: calc(100% + 2 * var(--alignment-inset-horizontal));
+}
+
 cr-searchbox-input::part(searchbox-input),
 cr-searchbox-input::part(mirror) {
   align-self: center;
@@ -157,6 +207,24 @@ cr-searchbox-input::part(mirror) {
   padding-bottom: 2px;
   padding-inline: 0;
   padding-top: 0;
+}
+
+/* Like the Views omnibox, the default search engine placeholder (shown while
+ * the AIM button has focus) uses the regular text color to draw attention to
+ * the omnibox, while the keyword placeholder and the AIM hint are dim to
+ * differentiate them from user input. */
+cr-searchbox-input {
+  --color-searchbox-placeholder: var(--color-omnibox-text);
+}
+
+cr-searchbox-input:is([in-keyword-mode], [aim-hint]) {
+  --color-searchbox-placeholder: var(--color-omnibox-foreground-disabled);
+}
+
+/* cr-searchbox-input hides its placeholder on focus, but the AIM hint is for
+ * the focused input. */
+cr-searchbox-input[aim-hint]::part(searchbox-input):focus::placeholder {
+  visibility: visible;
 }
 
 /* Pad the input and #mirror alike, rather than adding a margin outside the

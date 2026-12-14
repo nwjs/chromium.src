@@ -61,7 +61,12 @@
 #         angle-swiftshader
 #         angle-vulkan ]
 # Skia Renderer
-# tags: [ renderer-skia-gl
+# tags: [ renderer-graphite-dawn-d3d11
+#         renderer-graphite-dawn-d3d12
+#         renderer-graphite-dawn-gl
+#         renderer-graphite-dawn-metal
+#         renderer-graphite-dawn-vulkan
+#         renderer-skia-gl
 #         renderer-skia-vulkan
 #         renderer-software ]
 # Driver
@@ -90,6 +95,8 @@
 #         webgpu-shared-worker ]
 # WebGPU Compat context
 # tags: [ compat-default compat-min-es31 ]
+# WebGPU default features
+# tags: [ unsafe-webgpu-disabled unsafe-webgpu-enabled ]
 # Clang coverage
 # tags: [ clang-coverage no-clang-coverage ]
 # Skia Graphite
@@ -198,15 +205,17 @@ crbug.com/329145823 [ win release intel ] GpuCrash_InfoForHardwareGpu [ Failure 
 crbug.com/329145823 [ win release intel ] GpuCrash_SoftwareFallbackDisabled [ Failure ]
 crbug.com/329145823 [ win release nvidia ] GpuCrash_InfoForHardwareGpu [ Failure ]
 crbug.com/329145823 [ win release nvidia ] GpuCrash_SoftwareFallbackDisabled [ Failure ]
-crbug.com/329145823 [ angle-metal arch-x86_64 graphite-enabled mac memory_ge_16gb release ] GpuCrash_InfoForHardwareGpu [ Failure ]
-crbug.com/329145823 [ angle-metal arch-x86_64 graphite-enabled mac memory_ge_16gb release ] GpuCrash_SoftwareFallbackDisabled [ Failure ]
+crbug.com/329145823 [ win release qualcomm-0x36334330 renderer-graphite-dawn-d3d11 ] GpuCrash_InfoForHardwareGpu [ Failure ]
+crbug.com/329145823 [ win release qualcomm-0x36334330 renderer-graphite-dawn-d3d11 ] GpuCrash_SoftwareFallbackDisabled [ Failure ]
+crbug.com/329145823 [ arch-x86_64 renderer-graphite-dawn-metal mac memory_ge_16gb release ] GpuCrash_InfoForHardwareGpu [ Failure ]
+crbug.com/329145823 [ arch-x86_64 renderer-graphite-dawn-metal mac memory_ge_16gb release ] GpuCrash_SoftwareFallbackDisabled [ Failure ]
 
 # Windows debug causes render process hangs due to slow gpu process restart.
 crbug.com/1416920 [ win debug ] GpuCrash_InfoForHardwareGpu [ Failure ]
 crbug.com/1416920 [ win debug ] GpuCrash_SoftwareFallbackDisabled [ Failure ]
 
 # Flaky Timed out while waiting 10s for IsJavaScriptExpressionTrue
-crbug.com/384605105 [ angle-metal debug graphite-enabled intel mac no-asan no-clang-coverage ] ContextLost_WebGLContextRestoredInHiddenTab [ RetryOnFailure ]
+crbug.com/384605105 [ debug renderer-graphite-dawn-metal intel mac no-asan no-clang-coverage ] ContextLost_WebGLContextRestoredInHiddenTab [ RetryOnFailure ]
 
 # Flakily fails on mac intel debug.
 crbug.com/545524962 [ mac intel-0x3e9b debug ] ContextLost_WebGPUUnblockedAfterUserInitiatedReload [ RetryOnFailure ]
@@ -215,7 +224,7 @@ crbug.com/545524962 [ mac intel-0x3e9b debug ] ContextLost_WebGPUUnblockedAfterU
 crbug.com/365565140 [ amd-0x7340 debug arch-x86_64 no-asan no-clang-coverage sonoma ] ContextLost_WebGPUUnblockedAfterUserInitiatedReload [ Failure ]
 
 # Renderer Hung Possibly just Slow
-crbug.com/338574390 [ amd-0x7340 angle-metal debug graphite-enabled mac no-clang-coverage ] ContextLost_WebGPUBlockedAfterJSNavigation [ Failure ]
+crbug.com/338574390 [ amd-0x7340 debug renderer-graphite-dawn-metal mac no-clang-coverage ] ContextLost_WebGPUBlockedAfterJSNavigation [ Failure ]
 crbug.com/562979541 [ mac intel-0x3e9b debug ] ContextLost_WebGPUBlockedAfterJSNavigation [ Failure ]
 
 crbug.com/536066868 [ mac apple-angle-metal-renderer:-apple-m2 asan ] * [ RetryOnFailure ]
@@ -225,6 +234,7 @@ crbug.com/536066868 [ mac apple-angle-metal-renderer:-apple-m2 asan ] ContextLos
 crbug.com/545512647 [ mac apple-angle-metal-renderer:-apple-m2 asan ] ContextLost_WebGPUStressRequestDeviceAndRemoveLoop [ Failure ]
 
 crbug.com/575550007 [ mac apple-angle-metal-renderer:-apple-m1 ] ContextLost_WebGLContextNotLostFromFullscreenChange [ RetryOnFailure ]
+crbug.com/587932082 [ mac amd ] ContextLost_WebGLContextNotLostFromFullscreenChange [ Failure ]
 
 ###############################
 # Permanent Slow Expectations #

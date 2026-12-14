@@ -4,6 +4,10 @@
 
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_handler.h"
 
+#include <optional>
+#include <string>
+#include <utility>
+
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/escape.h"
@@ -14,7 +18,9 @@
 #include "build/buildflag.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/history_clusters/history_clusters_tab_helper.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
@@ -22,22 +28,46 @@
 #include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
 #include "chrome/browser/ui/omnibox/omnibox_view.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_placeholder_util.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_handler.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_dogfood_feedback.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_web_contents_helper.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "components/bookmarks/browser/bookmark_model.h"
+#include "components/omnibox/browser/omnibox_client.h"
 #include "components/omnibox/browser/omnibox_logging_utils.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
+#include "components/omnibox/browser/omnibox_text_util.h"
 #include "components/omnibox/browser/suggest_template_info_mojo_utils.h"
 #include "components/search/search.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/child_process_security_policy.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/web_contents.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/models/menu_model.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/color/color_provider.h"
+#include "ui/gfx/color_utils.h"
+#include "ui/views/widget/widget.h"
+#include "url/gurl.h"
+
+namespace {
+
+// Returns whether the page's input should expect URLs, like the Views omnibox.
+bool PrefersUrlInput(const ui::InputMethod* input_method) {
+  return OmniboxViewViews::GetPreferredTextInputType(input_method) ==
+         ui::TEXT_INPUT_TYPE_URL;
+}
+
+}  // namespace
 
 OmniboxPopupHandler::OmniboxPopupHandler(
     mojo::PendingReceiver<omnibox_popup::mojom::PageHandler> receiver,
@@ -57,6 +87,22 @@ OmniboxPopupHandler::OmniboxPopupHandler(
 }
 
 OmniboxPopupHandler::~OmniboxPopupHandler() = default;
+
+void OmniboxPopupHandler::DetachFromOmniboxController() {
+  controller_ = nullptr;
+  // These describe the text in the old window's omnibox. The page reports new
+  // values on its next edit in the new window.
+  latest_selection_ = gfx::Range();
+  show_full_url_ = false;
+  can_undo_ = false;
+  can_redo_ = false;
+}
+
+void OmniboxPopupHandler::AttachToOmniboxController(
+    OmniboxController* controller) {
+  CHECK(controller);
+  controller_ = controller;
+}
 
 void OmniboxPopupHandler::ShowContextMenu(const gfx::Point& point) {
   if (embedder_) {
@@ -107,6 +153,16 @@ void OmniboxPopupHandler::Revert(uint32_t sequence_number) {
   show_full_url_ = false;
 }
 
+void OmniboxPopupHandler::RevertTemporaryText(uint32_t sequence_number) {
+  if (sequence_number < current_sequence_number_) {
+    return;
+  }
+  if (controller_ && controller_->edit_model() &&
+      controller_->edit_model()->has_temporary_text()) {
+    controller_->edit_model()->RevertTemporaryTextAndPopup();
+  }
+}
+
 void OmniboxPopupHandler::OnInputCleared(uint32_t sequence_number) {
   if (sequence_number < current_sequence_number_) {
     return;
@@ -124,6 +180,15 @@ void OmniboxPopupHandler::OnInputCleared(uint32_t sequence_number) {
           /*text=*/std::u16string(), /*caret_pos=*/0, /*update_popup=*/false,
           /*notify_text_changed=*/false);
     }
+  }
+}
+
+void OmniboxPopupHandler::StartUserInput(uint32_t sequence_number) {
+  if (sequence_number < current_sequence_number_) {
+    return;
+  }
+  if (controller_ && controller_->edit_model()) {
+    controller_->edit_model()->SetInputInProgress(true);
   }
 }
 
@@ -262,6 +327,21 @@ void OmniboxPopupHandler::SetInputState(
         current_match.GetVectorIcon(is_bookmarked, associated_keyword_turl));
     state->current_match = std::move(mojom_match);
   }
+  // The input language is the same for all widgets, but Windows only tells the
+  // focused window's input method when it changes, and that's the popup's
+  // while the user types in it.
+  views::Widget* widget = web_contents_
+                              ? views::Widget::GetTopLevelWidgetForNativeView(
+                                    web_contents_->GetNativeView())
+                              : nullptr;
+  ui::InputMethod* input_method = widget ? widget->GetInputMethod() : nullptr;
+  if (input_method &&
+      !input_method_observation_.IsObservingSource(input_method)) {
+    input_method_observation_.Reset();
+    input_method_observation_.Observe(input_method);
+  }
+  state->prefers_url_input = PrefersUrlInput(input_method);
+  state->drag_url = GetDragUrl(permanent_display_text);
   // Extract active tab ID if in a Chrome browser window context.
   if (controller_ && controller_->client()->IsChromeOmniboxClient()) {
     auto* chrome_client =
@@ -305,8 +385,19 @@ void OmniboxPopupHandler::OnTemplateURLServiceShuttingDown() {
   template_url_service_observation_.Reset();
 }
 
+void OmniboxPopupHandler::OnInputMethodDestroyed(
+    const ui::InputMethod* input_method) {
+  input_method_observation_.Reset();
+}
+
+void OmniboxPopupHandler::OnInputLocaleChanged() {
+  page_->SetPrefersUrlInput(
+      PrefersUrlInput(input_method_observation_.GetSource()));
+}
+
 std::string GetDefaultSearchProviderIcon(
-    const TemplateURLService* template_url_service) {
+    const TemplateURLService* template_url_service,
+    bool is_dark_mode) {
   std::string default_icon_path =
       features::IsRoundedIconsEnabled()
           ? "//resources/cr_components/searchbox/icons/search_cr23.svg"
@@ -317,8 +408,14 @@ std::string GetDefaultSearchProviderIcon(
     is_google = search::DefaultSearchProviderIsGoogle(template_url_service);
 #endif
     if (is_google) {
+      // In dark mode, match steady-state omnibox
+      // (`OmniboxEditModel::GetSuperGIcon()`) by using the monochrome Super G
+      // icon rather than the 4-color gradient icon.
       default_icon_path =
-          "//resources/cr_components/searchbox/icons/google_g_gradient.svg";
+          is_dark_mode
+              ? "//resources/cr_components/searchbox/icons/google_g_cr23.svg"
+              : "//resources/cr_components/searchbox/icons/"
+                "google_g_gradient.svg";
     } else if (const auto* default_provider =
                    template_url_service->GetDefaultSearchProvider();
                default_provider &&
@@ -337,8 +434,32 @@ void OmniboxPopupHandler::NotifyDefaultSearchProviderChanged() {
   if (!page_.is_bound()) {
     return;
   }
-  page_->SetDefaultSearchProvider(GetDefaultSearchProviderIcon(
-      template_url_service_observation_.GetSource()));
+  const bool is_dark_mode =
+      web_contents_ &&
+      color_utils::IsDark(web_contents_->GetColorProvider().GetColor(
+          kColorOmniboxIconBackground));
+  const TemplateURLService* template_url_service =
+      template_url_service_observation_.GetSource();
+  const TemplateURL* default_provider =
+      template_url_service ? template_url_service->GetDefaultSearchProvider()
+                           : nullptr;
+  auto placeholder_type = omnibox_popup::mojom::PlaceholderType::kNone;
+  std::string search_engine_name;
+  if (default_provider) {
+    // Use the user profile, since the popup can be in TopChromeWebUIProfile,
+    // which is shared by the windows of all profiles.
+    Profile* profile =
+        web_contents_ ? webui::GetUserProfile(web_contents_) : nullptr;
+    placeholder_type =
+        omnibox::ShouldUseAskPlaceholderText(
+            omnibox::IsAimPopupEnabled(profile), template_url_service)
+            ? omnibox_popup::mojom::PlaceholderType::kAskOrTypeUrl
+            : omnibox_popup::mojom::PlaceholderType::kSearchOrTypeUrl;
+    search_engine_name = base::UTF16ToUTF8(default_provider->short_name());
+  }
+  page_->SetDefaultSearchProvider(
+      GetDefaultSearchProviderIcon(template_url_service, is_dark_mode),
+      placeholder_type, search_engine_name);
 }
 
 void OmniboxPopupHandler::LogEscapeAction(
@@ -413,7 +534,10 @@ void OmniboxPopupHandler::OnCutOrCopy(uint32_t sequence_number,
   bool is_cut_or_copy_allowed = !selection.is_empty();
   if (is_cut_or_copy_allowed) {
     ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
-    if (web_contents_ && web_contents_->GetBrowserContext()->IsOffTheRecord()) {
+    // Use the user profile, since the popup can be in TopChromeWebUIProfile,
+    // which is shared by the windows of all profiles.
+    if (web_contents_ &&
+        webui::GetUserProfile(web_contents_)->IsOffTheRecord()) {
       writer.MarkAsOffTheRecord();
     }
     writer.WriteText(u16_selected_text);
@@ -485,6 +609,29 @@ void OmniboxPopupHandler::AdvanceFocus(bool reverse) {
   }
 }
 
+void OmniboxPopupHandler::RequestAimHint(RequestAimHintCallback callback) {
+  // Only the full WebUI omnibox shows the hint in this page. Otherwise the
+  // omnibox view shows it and records its impressions.
+  const OmniboxView* view =
+      controller_ ? controller_->edit_model()->view() : nullptr;
+  if (!view || !view->IsFullWebUIOmnibox()) {
+    std::move(callback).Run(std::string());
+    return;
+  }
+  // `hint` is the AIM hint only if the omnibox is focused and AIM is enabled.
+  std::u16string hint;
+  std::optional<std::u16string> unused_a11y_hint;
+  omnibox::ComputePlaceholderText(*controller_, hint, unused_a11y_hint);
+  if (!omnibox::IsAimPlaceholderText(*controller_, hint) ||
+      omnibox::AreAimHintImpressionLimitsReached(
+          *controller_, /*aim_hint_currently_shown=*/false)) {
+    std::move(callback).Run(std::string());
+    return;
+  }
+  omnibox::RecordAimHintImpression(*controller_);
+  std::move(callback).Run(base::UTF16ToUTF8(hint));
+}
+
 searchbox::mojom::UrlEmphasisPtr OmniboxPopupHandler::ComputeUrlEmphasis(
     const std::string& text) const {
   const auto* edit_model = controller_ ? controller_->edit_model() : nullptr;
@@ -494,4 +641,35 @@ searchbox::mojom::UrlEmphasisPtr OmniboxPopupHandler::ComputeUrlEmphasis(
       base::UTF8ToUTF16(text), text_is_url,
       /*include_security_style=*/!is_user_input,
       controller_ ? controller_->client() : nullptr);
+}
+
+GURL OmniboxPopupHandler::GetDragUrl(
+    const std::string& permanent_display_text) const {
+  if (!controller_ || !web_contents_ || permanent_display_text.empty()) {
+    return GURL();
+  }
+
+  // The URL that `OmniboxViewViews::OnWriteDragData()` writes for a selection
+  // of all of the unedited permanent text, whichever text the omnibox shows
+  // right now. This doesn't call `OmniboxEditModel::AdjustTextForCopy()` for
+  // it, since that requests the `AutocompleteClassifier`, which creates it if
+  // it doesn't exist yet, and this runs for every input state.
+  OmniboxClient* const client = controller_->client();
+  const GURL url = omnibox::GetUrlForCopyOfUnmodifiedText(
+      client->GetNavigationEntryURL(),
+      client->GetContextualTasksInnerFrameURL());
+  if (!url.is_valid()) {
+    return GURL();
+  }
+
+  // The page writes the URL to the drag. In a drag, the browser replaces a URL
+  // that the page's process may not request, e.g. a view-source: URL, with
+  // `content::kBlockedURL` (see `RenderWidgetHostImpl::StartDragging()`).
+  // Leave such a URL out, so that the page drags its text instead.
+  if (!content::ChildProcessSecurityPolicy::GetInstance()->CanRequestURL(
+          web_contents_->GetPrimaryMainFrame()->GetProcess()->GetDeprecatedID(),
+          url)) {
+    return GURL();
+  }
+  return url;
 }

@@ -44,27 +44,32 @@ namespace blink {
 static const int kInvalidTrackIndex = -1;
 
 const AtomicString& TextTrack::SubtitlesKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, subtitles, ("subtitles"));
+  DEFINE_STATIC_LOCAL(const AtomicString, subtitles,
+                      (AtomicString::FromLiteral<"subtitles">()));
   return subtitles;
 }
 
 const AtomicString& TextTrack::CaptionsKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, captions, ("captions"));
+  DEFINE_STATIC_LOCAL(const AtomicString, captions,
+                      (AtomicString::FromLiteral<"captions">()));
   return captions;
 }
 
 const AtomicString& TextTrack::DescriptionsKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, descriptions, ("descriptions"));
+  DEFINE_STATIC_LOCAL(const AtomicString, descriptions,
+                      (AtomicString::FromLiteral<"descriptions">()));
   return descriptions;
 }
 
 const AtomicString& TextTrack::ChaptersKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, chapters, ("chapters"));
+  DEFINE_STATIC_LOCAL(const AtomicString, chapters,
+                      (AtomicString::FromLiteral<"chapters">()));
   return chapters;
 }
 
 const AtomicString& TextTrack::MetadataKeyword() {
-  DEFINE_STATIC_LOCAL(const AtomicString, metadata, ("metadata"));
+  DEFINE_STATIC_LOCAL(const AtomicString, metadata,
+                      (AtomicString::FromLiteral<"metadata">()));
   return metadata;
 }
 
@@ -103,11 +108,14 @@ bool TextTrack::IsValidKindKeyword(const String& value) {
 }
 
 void TextTrack::SetTrackList(TextTrackList* track_list) {
-  if (!track_list && GetCueTimeline() && cues_)
-    GetCueTimeline()->RemoveCues(this, cues_.Get());
+  CueTimeline* cue_timeline = !track_list ? GetCueTimeline() : nullptr;
 
   track_list_ = track_list;
   InvalidateTrackIndex();
+
+  if (cue_timeline && cues_) {
+    cue_timeline->RemoveCues(this, cues_.Get());
+  }
 }
 
 bool TextTrack::IsVisualKind() const {
@@ -163,17 +171,19 @@ void TextTrack::Reset() {
   if (!cues_)
     return;
 
-  if (GetCueTimeline())
-    GetCueTimeline()->RemoveCues(this, cues_.Get());
-
-  for (wtf_size_t i = 0; i < cues_->length(); ++i)
-    cues_->AnonymousIndexedGetter(i)->SetTrack(nullptr);
-
-  cues_->RemoveAll();
-  if (active_cues_)
-    active_cues_->RemoveAll();
-
   style_sheets_.clear();
+
+  CueList removed_cues(cues_->GetCueList());
+  for (TextTrackCue* cue : removed_cues) {
+    cue->SetTrack(nullptr);
+  }
+  cues_->RemoveAll();
+  if (active_cues_) {
+    active_cues_->RemoveAll();
+  }
+  if (GetCueTimeline()) {
+    GetCueTimeline()->RemoveCues(this, removed_cues);
+  }
 }
 
 void TextTrack::AddListOfCues(
@@ -309,9 +319,10 @@ void TextTrack::CueDidChange(TextTrackCue* cue, bool update_cue_index) {
   DCHECK(!cue->IsActive());
 
   // Removing the display tree may synchronously dispatch blur/focusout events
-  // whose listeners move the cue or disable the track.
+  // whose listeners move the cue, mutate it, or disable the track.
   cue->RemoveDisplayTree(TextTrackCue::kDontNotifyRegion);
-  if (cue->track() != this || mode_ == TextTrackMode::kDisabled) {
+  if (cue->track() != this || mode_ == TextTrackMode::kDisabled ||
+      cue->IsActive()) {
     return;
   }
 

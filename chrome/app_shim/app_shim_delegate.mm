@@ -10,7 +10,6 @@
 #include "chrome/app_shim/app_shim_controller.h"
 #import "chrome/services/mac_notifications/mac_notification_service_un.h"
 #include "net/base/apple/url_conversions.h"
-#include "ui/base/window_open_disposition.h"
 
 @implementation AppShimDelegate {
   raw_ptr<AppShimController> _appShimController;  // Weak, owns |this|
@@ -26,13 +25,7 @@
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
   id user_notification = [notification.userInfo
       objectForKey:NSApplicationLaunchUserNotificationKey];
-  NSNumber* is_default_launch_number =
-      base::apple::ObjCCast<NSNumber>([notification.userInfo
-          objectForKey:NSApplicationLaunchIsDefaultLaunchKey]);
-  bool is_default_launch =
-      is_default_launch_number ? [is_default_launch_number boolValue] : true;
-  _appShimController->OnAppFinishedLaunching(user_notification != nil,
-                                             is_default_launch);
+  _appShimController->OnAppFinishedLaunching(user_notification != nil);
 }
 
 - (BOOL)application:(NSApplication*)app openFile:(NSString*)filename {

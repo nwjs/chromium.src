@@ -7,6 +7,7 @@ module omnibox_popup.mojom;
 import "components/omnibox/browser/searchbox.mojom";
 import "ui/gfx/geometry/mojom/geometry.mojom";
 import "ui/gfx/range/mojom/range.mojom";
+import "url/mojom/url.mojom";
 
 // How the WebUI omnibox should update its autocomplete matches for a new
 // `OmniboxInputState`.
@@ -59,6 +60,15 @@ struct OmniboxInputState {
   // searchbox icon when autocomplete results are cleared (e.g. on tab switch).
   // Only populated on tab switch when there is input in progress.
   searchbox.mojom.AutocompleteMatch? current_match;
+  // Whether the input expects URLs rather than search queries. See
+  // `OmniboxViewViews::GetPreferredTextInputType()`.
+  bool prefers_url_input;
+  // The URL to drag, in place of the text, when all of the unedited permanent
+  // text is dragged out of the Omnibox, whether it shows
+  // `permanent_display_text` or `full_url`. Both of those are formatted for
+  // display, e.g. they omit "http://", so they can differ from the URL. Empty
+  // if there is no such URL, or the page may not drag it.
+  url.mojom.Url drag_url;
 };
 
 // Browser-side handler for the Omnibox Popup.
@@ -74,6 +84,17 @@ enum OmniboxEscapeAction {
   kClearUserInput = 3,
   kClosePopupAndClearUserInput = 4,
   kBlur = 5,
+};
+
+// Which default search engine placeholder the WebUI omnibox shows.
+enum PlaceholderType {
+  // There is no default search engine, so no placeholder.
+  kNone,
+  // "Search <search engine> or type a URL".
+  kSearchOrTypeUrl,
+  // "Ask <search engine> or type a URL", used when the AIM popup is enabled
+  // and Google is the default search engine.
+  kAskOrTypeUrl,
 };
 
 // Browser-side handler for requests from WebUI page.
@@ -92,12 +113,23 @@ interface PageHandler {
   // Discards the call if `sequence_number` is stale.
   Revert(uint32 sequence_number);
 
+  // Reverts the temporary text of a selected match in the omnibox edit model
+  // back to the user's text, resetting its selection to the initial line (the
+  // default match, or no match if there is none). Stage 1 of Escape.
+  // Discards the call if `sequence_number` is stale.
+  RevertTemporaryText(uint32 sequence_number);
+
   // Logs the Escape key press action to UMA.
   LogEscapeAction(OmniboxEscapeAction action);
 
   // Notifies the browser that the user has cleared the Omnibox.
   // Discards the call if `sequence_number` is stale.
   OnInputCleared(uint32 sequence_number);
+
+  // Starts user input in the omnibox edit model when the user opens the
+  // dropdown via keyboard navigation.
+  // Discards the call if `sequence_number` is stale.
+  StartUserInput(uint32 sequence_number);
 
   // Notifies the browser that the user has pasted text into the Omnibox.
   // Discards the call if `sequence_number` is stale.
@@ -128,6 +160,12 @@ interface PageHandler {
 
   // Advances keyboard focus out of the WebUI popup into the browser window.
   AdvanceFocus(bool reverse);
+
+  // Returns the AIM hint (e.g. "Press tab then enter to ask AI Mode") for the
+  // empty input's placeholder and records an impression of it, or returns ""
+  // if it shouldn't be shown. The page calls this at most once per focus
+  // session.
+  RequestAimHint() => (string hint);
 };
 
 // The WebUI page for the Omnibox Popup.
@@ -141,6 +179,10 @@ interface Page {
   // Called by the browser to update the input state (e.g. input text
   // and selection range) of the WebUI Omnibox.
   SetInputState(OmniboxInputState state);
+
+  // Called by the browser when the input language changes, with whether the
+  // input should now expect URLs. See `OmniboxInputState.prefers_url_input`.
+  SetPrefersUrlInput(bool prefers_url_input);
 
   // Called by the browser when focus changes within the active tab. `query_zps`
   // indicates whether to issue a Zero-Suggest autocomplete query upon focus.
@@ -159,8 +201,13 @@ interface Page {
   // necessary cleanup and complete the callback.
   ClearPopup() => ();
 
-  // Updates the default search provider's icon path.
-  SetDefaultSearchProvider(string default_icon_path);
+  // Updates the default search provider's icon path and placeholder. The
+  // placeholder is shown in the empty input while the AIM button has focus,
+  // like the Views omnibox does. The WebUI localizes it from
+  // `placeholder_type`, substituting `search_engine_name`.
+  SetDefaultSearchProvider(string default_icon_path,
+                           PlaceholderType placeholder_type,
+                           string search_engine_name);
 
   // Focuses the searchbox and enters keyword mode for the default search
   // provider (e.g. via Ctrl+K / Ctrl+E / Cmd+Option+F).

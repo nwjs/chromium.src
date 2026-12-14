@@ -14,7 +14,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
-#include "chrome/browser/safe_browsing/application_advanced_protection_status_detector.h"
+#include "chrome/browser/safe_browsing/advanced_protection/application_advanced_protection_status_detector.h"
 #include "chrome/common/pref_names.h"
 #include "components/prefs/pref_service.h"
 
@@ -325,7 +325,9 @@ void RelaunchNotificationController::HandleRelaunchRequiredState(
 }
 
 base::Time RelaunchNotificationController::IncreaseRelaunchDeadlineOnShow() {
-  CHECK(timer_.IsRunning(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/585705001): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(timer_.IsRunning());
   CHECK(!timer_.desired_run_time().is_null(), base::NotFatalUntil::M162);
   base::Time relaunch_deadline = timer_.desired_run_time();
 

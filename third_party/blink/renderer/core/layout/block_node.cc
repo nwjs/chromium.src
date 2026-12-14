@@ -1211,6 +1211,9 @@ LayoutInputNode BlockNode::FirstChild() const {
 BlockNode BlockNode::GetRenderedLegend() const {
   if (!IsFieldsetContainer())
     return nullptr;
+  if (ChildLayoutBlockedByDisplayLock()) {
+    return nullptr;
+  }
   return BlockNode(
       LayoutFieldset::FindInFlowLegend(*To<LayoutBlock>(box_.Get())));
 }
@@ -1218,6 +1221,9 @@ BlockNode BlockNode::GetRenderedLegend() const {
 BlockNode BlockNode::GetFieldsetContent() const {
   if (!IsFieldsetContainer())
     return nullptr;
+  if (ChildLayoutBlockedByDisplayLock()) {
+    return nullptr;
+  }
   return BlockNode(
       To<LayoutFieldset>(box_.Get())->FindAnonymousFieldsetContentBox());
 }
@@ -1227,7 +1233,7 @@ LayoutUnit BlockNode::EmptyLineBlockSize(
   // Only return a line-height for the first fragment.
   if (IsBreakInside(incoming_break_token))
     return LayoutUnit();
-  return box_->FirstLineStyleRef().ComputedLineHeightAsFixed();
+  return box_->FirstLineStyle().ComputedLineHeightAsFixed();
 }
 
 String BlockNode::ToString() const {
@@ -1543,9 +1549,8 @@ void BlockNode::UpdateMarginPaddingInfoIfNeeded(
     // Copy back the %-size so that |LayoutBoxModelObject::ComputedCSSPadding|
     // is able to return the correct value. This isn't ideal, but eventually
     // we'll answer these queries from the fragment.
-    const auto* containing_block = box_->ContainingBlock();
-    if (containing_block && containing_block->IsLayoutGridOrGridLanes())
-        [[unlikely]] {
+    const auto* container = box_->ContainingBox();
+    if (container && container->IsLayoutGridOrGridLanes()) [[unlikely]] {
       box_->SetOverrideContainingBlockContentLogicalWidth(
           space.MarginPaddingPercentageResolutionSize().inline_size);
     }
@@ -1573,7 +1578,7 @@ void BlockNode::UpdateShapeOutsideInfoIfNeeded(
   // computing the shape area. There may be an issue with the new fragmentation
   // model and computing the correct sizes of shapes.
   ShapeOutsideInfo* shape_outside = box_->GetShapeOutsideInfo();
-  WritingMode writing_mode = box_->ContainingBlock()->Style().GetWritingMode();
+  WritingMode writing_mode = box_->ContainingBox()->Style().GetWritingMode();
   BoxStrut margins = ComputePhysicalMargins(constraint_space, Style())
                          .ConvertToLogical({writing_mode, TextDirection::kLtr});
   shape_outside->SetReferenceBoxLogicalSize(
@@ -1581,21 +1586,6 @@ void BlockNode::UpdateShapeOutsideInfoIfNeeded(
       LogicalSize(margins.InlineSum(), margins.BlockSum()));
   shape_outside->SetPercentageResolutionInlineSize(
       constraint_space.PercentageResolutionInlineSize());
-}
-
-static bool g_devtools_layout = false;
-bool DevtoolsReadonlyLayoutScope::InDevtoolsLayout() {
-  return g_devtools_layout;
-}
-
-DevtoolsReadonlyLayoutScope::DevtoolsReadonlyLayoutScope() {
-  DCHECK(!g_devtools_layout);
-  g_devtools_layout = true;
-}
-
-DevtoolsReadonlyLayoutScope::~DevtoolsReadonlyLayoutScope() {
-  DCHECK(g_devtools_layout);
-  g_devtools_layout = false;
 }
 
 }  // namespace blink

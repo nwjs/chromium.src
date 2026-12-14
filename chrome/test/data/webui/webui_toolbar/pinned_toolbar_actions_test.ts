@@ -2,12 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import 'chrome://webui-toolbar.top-chrome/lazy_load.js';
 
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {AnimationTracker, BrowserProxyImpl, PinnedToolbarAction, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
-import type {PinnedToolbarActionsElement} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {AnimationTracker} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import type {PinnedToolbarActionsElement} from 'chrome://webui-toolbar.top-chrome/lazy_load.js';
+import {BrowserProxyImpl, PinnedToolbarAction, PinnedToolbarActionEngagedIndicatorStyle, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 suite('PinnedToolbarActions', function() {
   let container: PinnedToolbarActionsElement;
@@ -96,6 +97,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 1n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: 2,  // kShowPasswordsBubbleOrPage
@@ -108,6 +112,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 2n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -120,6 +127,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 0n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
     ];
     await microtasksFinished();
@@ -138,6 +148,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 1n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -150,6 +163,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 0n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: 3,
@@ -162,6 +178,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 3n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
     ];
     await microtasksFinished();
@@ -225,6 +244,54 @@ suite('PinnedToolbarActions', function() {
     assertFalse(action2.preventOverflow);
   });
 
+  test('Elements added after an action stay with it', async () => {
+    // Remove actions right away, without an exit animation.
+    AnimationTracker.showAnimations = false;
+    const action1 =
+        container.shadowRoot.querySelectorAll('pinned-toolbar-action')[0]!;
+    assertEquals(1, action1.state.action);
+    assertEquals(3, container.getActions().length);
+    container.setToMinWidth();
+    const overflowItemCount = container.controlsToAddToOverflowMenu().length;
+    container.setToPreferredWidth();
+
+    // TrackedElementManager adds an element after an action while a dialog is
+    // anchored to the action, and relies on it staying there.
+    const sentinel = document.createElement('div');
+    action1.after(sentinel);
+
+    // Move action 1 after action 2.
+    container.states = [
+      container.states[1]!,
+      container.states[0]!,
+      container.states[2]!,
+    ];
+    await microtasksFinished();
+    const actionElements =
+        container.shadowRoot.querySelectorAll('pinned-toolbar-action');
+    assertEquals(2, actionElements.length);
+    assertEquals(action1, actionElements[1]);
+    assertEquals(sentinel, action1.nextElementSibling);
+
+    // The element is not treated as an action.
+    const actions = container.getActions();
+    assertEquals(3, actions.length);
+    assertEquals(actionElements[0], actions[0]);
+    assertEquals(action1, actions[1]);
+    assertEquals('toolbar-divider', actions[2]!.localName);
+    container.setToMinWidth();
+    assertFalse(sentinel.classList.contains('overflow-display-none'));
+    assertEquals(
+        overflowItemCount, container.controlsToAddToOverflowMenu().length);
+
+    // Remove action 1.
+    container.states = container.states.filter(s => s.action !== 1);
+    await microtasksFinished();
+    assertFalse(action1.isConnected);
+    assertFalse(sentinel.isConnected);
+    assertEquals(2, container.getActions().length);
+  });
+
   test('Pops out all elements when there is no divider', async () => {
     // Without a divider, nothing is pinned, so all actions are popped out into
     // the overflow menu, and none of them may be dragged.
@@ -240,6 +307,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 1n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: 2,
@@ -252,6 +322,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 2n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
     ];
     await microtasksFinished();
@@ -261,7 +334,8 @@ suite('PinnedToolbarActions', function() {
     assertEquals(2, actionElements.length);
     for (const action of actionElements) {
       assertTrue(action.poppedOut);
-      assertFalse(action.shadowRoot.querySelector('cr-icon-button')!.draggable);
+      assertFalse(
+          action.shadowRoot.querySelector('toolbar-chip-button')!.draggable);
     }
 
     // Dragging an action over another one must not reorder them, either.
@@ -310,6 +384,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 1n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -322,6 +399,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 0n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: 3,
@@ -334,6 +414,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 3n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
     ];
     await microtasksFinished();
@@ -390,10 +473,10 @@ suite('PinnedToolbarActions', function() {
     firstAction.focus();
     assertEquals(
         firstAction.shadowRoot.activeElement,
-        firstAction.shadowRoot.querySelector('cr-icon-button'));
+        firstAction.shadowRoot.querySelector('toolbar-chip-button'));
 
     // Trigger keyboard reorder (Ctrl+ArrowRight)
-    const button = firstAction.shadowRoot.querySelector('cr-icon-button')!;
+    const button = firstAction.shadowRoot.querySelector('toolbar-chip-button')!;
     button.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'ArrowRight',
       ctrlKey: true,
@@ -419,6 +502,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 2n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: 1,
@@ -431,6 +517,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 1n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
       {
         action: PinnedToolbarAction.kDivider,
@@ -443,6 +532,9 @@ suite('PinnedToolbarActions', function() {
         icon: {handleId: 0n},
         progressRing: null,
         badgeNumber: null,
+        engagedIndicatorStyle:
+            PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
+        iconSizeDelta: 0,
       },
     ];
     await microtasksFinished();
@@ -457,7 +549,7 @@ suite('PinnedToolbarActions', function() {
         1, newSecondAction.state.action);  // Verify it is indeed Action 1
     assertEquals(
         newSecondAction.shadowRoot.activeElement,
-        newSecondAction.shadowRoot.querySelector('cr-icon-button'));
+        newSecondAction.shadowRoot.querySelector('toolbar-chip-button'));
   });
 
   test('Cross-window dragover identifies action from broadcast', () => {
@@ -880,7 +972,7 @@ suite('PinnedToolbarActions', function() {
 
         // 1. Simulate local drag start of Action 1 on its internal button
         const firstActionButton =
-            firstAction.shadowRoot.querySelector('cr-icon-button')!;
+            firstAction.shadowRoot.querySelector('toolbar-chip-button')!;
         const dragStartEvent = new DragEvent('dragstart', {
           bubbles: true,
           cancelable: true,
@@ -966,7 +1058,7 @@ suite('PinnedToolbarActions', function() {
 
         // 1. Simulate local drag start of Action 1 on its internal button
         const firstActionButton =
-            firstAction.shadowRoot.querySelector('cr-icon-button')!;
+            firstAction.shadowRoot.querySelector('toolbar-chip-button')!;
         const dragStartEvent = new DragEvent('dragstart', {
           bubbles: true,
           cancelable: true,
@@ -1032,7 +1124,7 @@ suite('PinnedToolbarActions', function() {
 
     // 1. Simulate local drag start of Action 1
     const firstActionButton =
-        firstAction.shadowRoot.querySelector('cr-icon-button')!;
+        firstAction.shadowRoot.querySelector('toolbar-chip-button')!;
     const dragStartEvent = new DragEvent('dragstart', {
       bubbles: true,
       cancelable: true,

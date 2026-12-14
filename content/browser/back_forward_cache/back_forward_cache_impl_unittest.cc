@@ -4,12 +4,16 @@
 
 #include "content/browser/back_forward_cache/back_forward_cache_impl.h"
 
-#include "base/memory/memory_pressure_listener_registry.h"
+#include "base/functional/callback_helpers.h"
+#include "base/memory/memory_pressure_level.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/memory_limit.h"
+#include "base/memory_coordinator/test_memory_consumer_registry.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "content/browser/renderer_host/navigation_request.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -32,10 +36,30 @@ GURL GetNextUrl() {
   return GURL("http://" + base::NumberToString(counter++) + ".com");
 }
 
-void SimulateMemoryPressure(base::MemoryPressureLevel memory_pressure_level) {
+// Mirrors how the MemoryPressureListenerPolicy translates a memory pressure
+// level into memory limit updates and release requests.
+void SimulateMemoryPressure(base::TestMemoryConsumerRegistry& registry,
+                            base::MemoryPressureLevel memory_pressure_level) {
+  base::MemoryLimit memory_limit;
+  switch (memory_pressure_level) {
+    case base::MEMORY_PRESSURE_LEVEL_NONE:
+      memory_limit = base::MemoryLimit::NoPressureThreshold();
+      break;
+    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
+      memory_limit = base::MemoryLimit::ModeratePressureThreshold();
+      break;
+    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
+      memory_limit = base::MemoryLimit::CriticalPressureThreshold();
+      break;
+  }
+
   base::RunLoop run_loop;
-  base::MemoryPressureListenerRegistry::SimulatePressureNotificationAsync(
-      memory_pressure_level, run_loop.QuitClosure());
+  if (memory_pressure_level == base::MEMORY_PRESSURE_LEVEL_NONE) {
+    registry.NotifyUpdateMemoryLimitAsync(memory_limit, run_loop.QuitClosure());
+  } else {
+    registry.NotifyUpdateMemoryLimitAsync(memory_limit, base::DoNothing());
+    registry.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
+  }
   run_loop.Run();
 }
 
@@ -331,8 +355,13 @@ class BackForwardCacheMemoryPressureTest
     contents()->SetDelegate(this);
   }
 
+  void SimulateMemoryPressure(base::MemoryPressureLevel memory_pressure_level) {
+    content::SimulateMemoryPressure(memory_consumer_registry_,
+                                    memory_pressure_level);
+  }
+
  private:
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry_;
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
@@ -413,14 +442,14 @@ class BackForwardCacheMemoryPressureStatefulTest
   }
 
   void SimulateMemoryPressure(base::MemoryPressureLevel memory_pressure_level) {
-    base::RunLoop run_loop;
-    base::MemoryPressureListenerRegistry::SimulatePressureNotificationAsync(
-        memory_pressure_level, run_loop.QuitClosure());
-    run_loop.Run();
+    content::SimulateMemoryPressure(memory_consumer_registry_,
+                                    memory_pressure_level);
   }
 
+ protected:
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
+
  private:
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry_;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
@@ -528,14 +557,12 @@ class BackForwardCacheVisibilityPressureTest
   }
 
   void SimulateMemoryPressure(base::MemoryPressureLevel memory_pressure_level) {
-    base::RunLoop run_loop;
-    base::MemoryPressureListenerRegistry::SimulatePressureNotificationAsync(
-        memory_pressure_level, run_loop.QuitClosure());
-    run_loop.Run();
+    content::SimulateMemoryPressure(memory_consumer_registry_,
+                                    memory_pressure_level);
   }
 
  private:
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry_;
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
@@ -569,6 +596,78 @@ TEST_F(BackForwardCacheVisibilityPressureTest, VisibilityChangeUnderPressure) {
   contents()->WasHidden();
   run_loop.Run();
   EXPECT_EQ(bfcache_impl.GetEntries().size(), 1u);
+}
+
+TEST_F(BackForwardCacheVisibilityPressureTest,
+       InFlightRestoreEntryNotEvictedByCacheSizeLimit) {
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  base::WeakPtr<RenderFrameHostImpl> rfh0 =
+      contents()->GetPrimaryMainFrame()->GetWeakPtr();
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  base::WeakPtr<RenderFrameHostImpl> rfh1 =
+      contents()->GetPrimaryMainFrame()->GetWeakPtr();
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  base::WeakPtr<RenderFrameHostImpl> rfh2 =
+      contents()->GetPrimaryMainFrame()->GetWeakPtr();
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+
+  auto& bfcache_impl = contents()->GetController().GetBackForwardCache();
+  ASSERT_EQ(bfcache_impl.GetEntries().size(), 3u);
+  ASSERT_EQ(bfcache_impl.GetEntries().front()->render_frame_host(), rfh2.get());
+  ASSERT_EQ(bfcache_impl.GetEntries().back()->render_frame_host(), rfh0.get());
+
+  contents()->WasShown();
+  SimulateMemoryPressure(base::MEMORY_PRESSURE_LEVEL_MODERATE);
+  ASSERT_EQ(bfcache_impl.GetEntries().size(), 3u);
+
+  // Start a history navigation back to the oldest entry (`rfh0`, offset -3).
+  auto simulator = NavigationSimulator::CreateHistoryNavigation(
+      -3, contents(), /*is_renderer_initiated=*/false);
+  simulator->Start();
+
+  NavigationRequest* in_flight_request =
+      contents()->GetPrimaryFrameTree().root()->navigation_request();
+  ASSERT_TRUE(in_flight_request);
+  ASSERT_EQ(in_flight_request->GetRenderFrameHostRestoredFromBackForwardCache(),
+            rfh0.get());
+
+  // Clear `pending_entry_` while the restore NavigationRequest remains active
+  // on the primary main FrameTreeNode.
+  contents()->GetController().DiscardNonCommittedEntries();
+  ASSERT_FALSE(contents()->GetController().GetPendingEntry());
+  ASSERT_TRUE(contents()->GetPrimaryFrameTree().root()->HasNavigation());
+
+  // Hide the tab (background moderate limit = 1). Without a pending entry,
+  // `WasHidden()` synchronously runs `EnforceCacheSizeLimit()`, which must
+  // evict the excess non-restoring entry (`rfh1`) while keeping `rfh2` (within
+  // limit 1) and skipping the in-flight restoring entry (`rfh0`).
+  contents()->WasHidden();
+
+  ASSERT_TRUE(rfh2);
+  EXPECT_FALSE(rfh2->is_evicted_from_back_forward_cache());
+  ASSERT_TRUE(rfh1);
+  EXPECT_TRUE(rfh1->is_evicted_from_back_forward_cache());
+  ASSERT_TRUE(rfh0);
+  EXPECT_FALSE(rfh0->is_evicted_from_back_forward_cache());
+  EXPECT_EQ(contents()->GetPrimaryFrameTree().root()->navigation_request(),
+            in_flight_request);
+
+  // Under critical memory pressure (limit = 0), all non-restoring entries
+  // (`rfh2` and `rfh1`) are evicted and destroyed, while the in-flight
+  // restoring entry `rfh0` remains un-evicted and the restore request is not
+  // reset or restarted.
+  SimulateMemoryPressure(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+
+  EXPECT_FALSE(rfh2);
+  EXPECT_FALSE(rfh1);
+  ASSERT_TRUE(rfh0);
+  EXPECT_FALSE(rfh0->is_evicted_from_back_forward_cache());
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), 1u);
+  EXPECT_EQ(contents()->GetPrimaryFrameTree().root()->navigation_request(),
+            in_flight_request);
+
+  simulator->Commit();
+  EXPECT_EQ(contents()->GetPrimaryMainFrame(), rfh0.get());
 }
 
 TEST_F(BackForwardCacheMemoryPressureStatefulTest,
@@ -605,6 +704,37 @@ TEST_F(BackForwardCacheMemoryPressureStatefulTest,
 }
 
 TEST_F(BackForwardCacheMemoryPressureStatefulTest,
+       UpdateMemoryLimitDoesNotEvictUntilReleaseMemory) {
+  // Navigate to fill cache with 3 entries. (Requires 4 navigations).
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  auto& bfcache_impl = contents()->GetController().GetBackForwardCache();
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), 3u);
+
+  // Lower the limit to the moderate pressure threshold in background (target
+  // of 1). The cache size is capped at the current number of entries.
+  contents()->WasHidden();
+  memory_consumer_registry_.NotifyUpdateMemoryLimit(
+      base::MemoryLimit::ModeratePressureThreshold());
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), 3u);
+  EXPECT_EQ(bfcache_impl.GetCacheSize(), 3u);
+
+  // Storing a new page doesn't grow the cache beyond that cap.
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), 3u);
+
+  // Releasing memory prunes down to the target.
+  memory_consumer_registry_.NotifyReleaseMemory();
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), 1u);
+  EXPECT_EQ(bfcache_impl.GetCacheSize(), 1u);
+}
+
+TEST_F(BackForwardCacheMemoryPressureStatefulTest,
        InitialStateEnforcesPressureLimit) {
   // Simulate globally that we are under Critical Memory Pressure BEFORE the tab
   // is created.
@@ -614,6 +744,9 @@ TEST_F(BackForwardCacheMemoryPressureStatefulTest,
   std::unique_ptr<TestWebContents> new_contents =
       TestWebContents::Create(browser_context(), nullptr);
   new_contents->SetDelegate(this);
+  // The limit is applied as soon as the cache is created.
+  EXPECT_EQ(new_contents->GetController().GetBackForwardCache().GetCacheSize(),
+            0u);
 
   // Navigate to add entries.
   NavigationSimulator::NavigateAndCommitFromBrowser(new_contents.get(),

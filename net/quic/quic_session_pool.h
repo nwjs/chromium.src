@@ -15,12 +15,14 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/containers/lru_cache.h"
 #include "base/containers/unique_ptr_adapters.h"
-#include "base/memory/memory_pressure_listener.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/memory_coordinator/async_memory_consumer_registration.h"
+#include "base/memory_coordinator/memory_consumer.h"
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/default_clock.h"
@@ -206,10 +208,18 @@ class NET_EXPORT_PRIVATE QuicSessionRequest {
   // `callback` will be run with ERR_IO_PENDING.
   bool WaitForQuicSessionCreation(CompletionOnceCallback callback);
 
+  // May be called after Request() returns ERR_IO_PENDING.
+  // `callback` runs at most once, with the error of a connection attempt that
+  // failed after the job delivered every host resolution and session creation
+  // notification it promised to this request, while the job keeps trying other
+  // endpoints. Only `QuicSessionPool::AsyncDnsJob` reports such failures.
+  void WaitForAttemptFailure(CompletionOnceCallback callback);
+
   // QuicSessionPool::Jobs may notify associated requests at two points in the
   // connection process before completion: host resolution and session creation.
   // The `Expect` methods below inform the request whether it should expect
-  // these notifications.
+  // these notifications. After both, a job may also report attempt failures
+  // through `OnAttemptFailure()`.
 
   // Tells QuicSessionRequest that `QuicSessionPool::Job` will call
   // `OnHostResolutionComplete()` in the future. Must be called before
@@ -234,6 +244,11 @@ class NET_EXPORT_PRIVATE QuicSessionRequest {
   // creation completes asynchronously after Request(), if
   // `ExpectQuicSessionCreation` was called.
   void OnQuicSessionCreationComplete(int rv);
+
+  // Called by the associated `QuicSessionPool::Job` when a connection attempt
+  // fails after all notifications above were delivered, and the job keeps
+  // trying other endpoints. See `WaitForAttemptFailure()`.
+  void OnAttemptFailure(int rv);
 
   void OnRequestComplete(int rv);
 
@@ -321,6 +336,9 @@ class NET_EXPORT_PRIVATE QuicSessionRequest {
 
   CompletionOnceCallback create_session_callback_;
 
+  // Callback passed to WaitForAttemptFailure().
+  CompletionOnceCallback attempt_failure_callback_;
+
   base::WeakPtrFactory<QuicSessionRequest> weak_factory_{this};
 };
 
@@ -378,7 +396,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   QuicChromiumClientSession* HasMatchingIpSessionForServiceEndpoint(
       const QuicSessionAliasKey& session_alias_key,
       const ServiceEndpoint& service_endpoint,
-      const std::set<std::string>& dns_aliases,
+      const base::flat_set<std::string>& dns_aliases,
       bool use_dns_aliases,
       bool log_negative_result);
 
@@ -422,7 +440,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
       base::TimeTicks dns_resolution_end_time,
       std::optional<ResolutionDetails> dns_resolution_details,
       bool use_dns_aliases,
-      std::set<std::string> dns_aliases,
+      base::flat_set<std::string> dns_aliases,
       MultiplexedSessionCreationInitiator session_creation_initiator,
       std::optional<ConnectionManagementConfig> connection_management_config,
       bool is_stale = false);
@@ -567,7 +585,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   handles::NetworkHandle default_network() const { return default_network_; }
 
   // Returns the stored DNS aliases for the session key.
-  const std::set<std::string>& GetDnsAliasesForSessionKey(
+  const base::flat_set<std::string>& GetDnsAliasesForSessionKey(
       const QuicSessionKey& key) const;
 
   size_t CountActiveSessions() { return active_sessions_.size(); }
@@ -617,6 +635,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
                raw_ptr<QuicChromiumClientSession, CtnExperimental>>;
   using SessionIdSet = std::set<std::unique_ptr<QuicChromiumClientSession>,
                                 base::UniquePtrComparator>;
+  using WeakSessionList = std::vector<base::WeakPtr<QuicChromiumClientSession>>;
   using AliasSet = std::set<QuicSessionAliasKey>;
   using SessionAliasMap = std::map<QuicChromiumClientSession*, AliasSet>;
   using SessionSet =
@@ -625,7 +644,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   using SessionPeerIPMap = std::map<QuicChromiumClientSession*, IPEndPoint>;
   using JobMap = std::map<QuicSessionKey, std::unique_ptr<Job>>;
   using DnsAliasesBySessionKeyMap =
-      std::map<QuicSessionKey, std::set<std::string>>;
+      std::map<QuicSessionKey, base::flat_set<std::string>>;
   using QuicCryptoClientConfigMap =
       std::map<QuicCryptoClientConfigKey,
                std::unique_ptr<QuicCryptoClientConfigOwner>>;
@@ -639,7 +658,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   QuicChromiumClientSession* HasMatchingIpSession(
       const QuicSessionAliasKey& key,
       const std::vector<IPEndPoint>& ip_endpoints,
-      const std::set<std::string>& aliases,
+      const base::flat_set<std::string>& aliases,
       bool use_dns_aliases,
       bool log_negative_result = true);
   // Returns true if IP matching can be waived when trying to send requests to
@@ -780,7 +799,11 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   // Called when the Job for the given key has created and confirmed a session.
   void ActivateSession(const QuicSessionAliasKey& key,
                        QuicChromiumClientSession* session,
-                       std::set<std::string> dns_aliases);
+                       base::flat_set<std::string> dns_aliases);
+
+  // Notifies active jobs that a session was activated for `peer_address` so
+  // matching in-flight jobs can pool to it and cancel redundant attempts.
+  void NotifyActiveJobsOfSessionActivation(const IPEndPoint& peer_address);
 
   // Go away all active sessions. May disable session's connectivity monitoring
   // based on the |reason|.
@@ -846,7 +869,7 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   // `dns_aliases_by_session_key_`.
   void ActivateAndMapSessionToAliasKey(QuicChromiumClientSession* session,
                                        QuicSessionAliasKey key,
-                                       std::set<std::string> dns_aliases);
+                                       base::flat_set<std::string> dns_aliases);
 
   // For all alias keys for `session` in `session_aliases_`, erase the
   // corresponding DNS aliases in `dns_aliases_by_session_key_`. Then erase
@@ -875,6 +898,9 @@ class NET_EXPORT_PRIVATE QuicSessionPool
   void CollectDataOnPlatformNotification(
       enum QuicPlatformNotification notification,
       handles::NetworkHandle affected_network) const;
+
+  // Returns a copy of the current sessions as a list of WeakPtrs.
+  WeakSessionList GetCurrentSessions() const;
 
   // Completes the QuicCryptoClientConfigKey by removing the
   // NetworkAnonymizationKey if not applicable, and filling in the current
@@ -1063,13 +1089,12 @@ class NET_EXPORT_PRIVATE QuicSessionPool
 // QuicCryptoClientConfigHandle informs the owning QuicSessionPool, moves it
 // into an MRU cache.
 class QuicSessionPool::QuicCryptoClientConfigOwner
-    : public base::MemoryPressureListener {
+    : public base::MemoryConsumer {
  public:
   QuicCryptoClientConfigOwner(
       NetworkAnonymizationKey network_anonymization_key,
       std::unique_ptr<quic::ProofVerifier> proof_verifier,
       std::unique_ptr<quic::QuicClientSessionCache> session_cache,
-      size_t max_cache_entries,
       QuicSessionPool* quic_session_pool);
 
   QuicCryptoClientConfigOwner(const QuicCryptoClientConfigOwner&) = delete;
@@ -1084,8 +1109,8 @@ class QuicSessionPool::QuicCryptoClientConfigOwner
 
   QuicSessionPool* quic_session_pool() { return quic_session_pool_; }
 
-  void OnMemoryPressure(
-      base::MemoryPressureLevel memory_pressure_level) override;
+  void OnUpdateMemoryLimit() override;
+  void OnReleaseMemory() override;
 
  private:
   friend class CryptoClientConfigHandle;
@@ -1106,10 +1131,8 @@ class QuicSessionPool::QuicCryptoClientConfigOwner
   int num_refs_ = 0;
   quic::QuicCryptoClientConfig config_;
   raw_ptr<base::Clock> clock_;
-  const size_t max_cache_entries_;
-  std::unique_ptr<base::AsyncMemoryPressureListenerRegistration>
-      memory_pressure_listener_registration_;
   const raw_ptr<QuicSessionPool> quic_session_pool_;
+  base::AsyncMemoryConsumerRegistration memory_consumer_registration_;
 };
 
 // Key for QuicCryptoClientConfigOwners within a session pool.

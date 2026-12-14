@@ -27,6 +27,7 @@
 
 class BrowserWindowInterface;
 class OmniboxController;
+class OmniboxPopupPresenterBase;
 class OmniboxPopupView;
 class OmniboxPopupViewWebUI;
 class PermissionDashboardController;
@@ -41,6 +42,10 @@ struct ContextMenuParams;
 namespace gfx {
 class Point;
 }  // namespace gfx
+
+namespace views {
+class FocusManager;
+}  // namespace views
 
 // A LocationBar implementation using WebUI.
 class WebUILocationBar : public LocationBar,
@@ -95,6 +100,7 @@ class WebUILocationBar : public LocationBar,
   content::WebContents* GetWebContents() override;
   void SetPermissionPromptShowing(bool showing) override;
   void AnnounceAlert(const std::u16string& announcement) override;
+  bool CanAnnounceAlert() const override;
 
   // LocationBarTesting:
   LocationBarModel* GetLocationBarModel() override;
@@ -171,8 +177,16 @@ class WebUILocationBar : public LocationBar,
   OmniboxPopupAimPresenter* GetOmniboxPopupAimPresenter() const override;
   views::View* GetLocationBarFocusRestoreView() override;
   bool is_full_webui_omnibox() const override;
+  void SetRestoreFocusOnWindowReactivation(bool restore) override;
 
   void SetSuppressionThresholdForTesting(base::TimeDelta threshold);
+
+  // Returns the presenter that shows the omnibox popup's WebUI in a widget, or
+  // null before the popup view is created.
+  // TODO(crbug.com/585197660): Remove; tests should use the popup host.
+  OmniboxPopupPresenterBase* GetOmniboxPopupPresenterForTesting() {
+    return omnibox_popup_presenter_;
+  }
 
  private:
   void OnMiddleClickPaste(base::TimeTicks event_timestamp, std::u16string text);
@@ -229,6 +243,8 @@ class WebUILocationBar : public LocationBar,
       toolbar_ui_api::mojom::FocusRequestTarget target,
       bool was_focused);
 
+  views::FocusManager* GetFocusManager();
+
   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
   raw_ptr<LocationBarView::Delegate> delegate_ = nullptr;
   raw_ptr<WebUIToolbarControlDelegate> toolbar_delegate_ = nullptr;
@@ -250,6 +266,12 @@ class WebUILocationBar : public LocationBar,
   std::unique_ptr<OmniboxController> omnibox_controller_;
   std::unique_ptr<WebUIReadOnlyOmnibox> omnibox_view_;
   std::unique_ptr<OmniboxPopupViewWebUI> omnibox_popup_view_;
+  // Non-owning pointer to the presenter owned by `omnibox_popup_view_`.
+  // Declared after `omnibox_popup_view_` so it is destroyed first in reverse
+  // member order.
+  // TODO(crbug.com/585197660): Remove, going through `omnibox_popup_view_`'s
+  // popup host instead.
+  raw_ptr<OmniboxPopupPresenterBase> omnibox_popup_presenter_ = nullptr;
   const bool using_full_popup_;
   // The presenter controlling the showing of the AI mode popup. Null until the
   // profile is eligible for it.
@@ -265,6 +287,8 @@ class WebUILocationBar : public LocationBar,
   // Updated by SetFocusWithin, which is ultimately called via mojo from
   // the HTML side.
   bool focus_within_ = false;
+
+  bool restore_focus_on_window_reactivation_ = false;
 
   // Whether to paint AIM button as focused (with focus still on omnibox).
   bool force_aim_button_focus_ring_ = false;

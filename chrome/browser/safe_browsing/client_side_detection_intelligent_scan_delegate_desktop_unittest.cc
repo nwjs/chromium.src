@@ -18,6 +18,7 @@
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/proto/model_quality_metadata.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom-shared.h"
+#include "components/optimization_guide/public/mojom/model_broker.mojom.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/safe_browsing/core/browser/intelligent_scan_delegate.h"
 #include "components/safe_browsing/core/common/features.h"
@@ -25,6 +26,7 @@
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
+#include "mojo/public/cpp/bindings/receiver_set.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 using base::test::EqualsProto;
@@ -46,11 +48,37 @@ namespace safe_browsing {
 using IntelligentScanResult = IntelligentScanDelegate::IntelligentScanResult;
 using ModelType = IntelligentScanDelegate::ModelType;
 
+class MockModelBroker : public optimization_guide::mojom::ModelBroker {
+ public:
+  MOCK_METHOD(void,
+              Subscribe,
+              (optimization_guide::mojom::ModelSubscriptionOptionsPtr,
+               mojo::PendingRemote<optimization_guide::mojom::ModelSubscriber>),
+              (override));
+  MOCK_METHOD(void,
+              GetConfig,
+              (optimization_guide::mojom::OnDeviceFeature, GetConfigCallback),
+              (override));
+  MOCK_METHOD(void,
+              AddModelDownloadProgressObserver,
+              (const std::string&,
+               mojo::PendingRemote<on_device_model::mojom::DownloadObserver>),
+              (override));
+  MOCK_METHOD(void, RequestAssetsFor, (const std::string&), (override));
+};
+
 class ClientSideDetectionIntelligentScanDelegateDesktopTestBase
     : public testing::Test {
  public:
   ClientSideDetectionIntelligentScanDelegateDesktopTestBase() {
     RegisterProfilePrefs(pref_service_.registry());
+    ON_CALL(mock_opt_guide_, CreateModelBrokerClient()).WillByDefault([this]() {
+      mojo::PendingRemote<optimization_guide::mojom::ModelBroker> remote;
+      model_broker_receivers_.Add(&mock_model_broker_,
+                                  remote.InitWithNewPipeAndPassReceiver());
+      return std::make_unique<optimization_guide::ModelBrokerClient>(
+          std::move(remote), nullptr);
+    });
   }
 
  protected:
@@ -127,6 +155,9 @@ class ClientSideDetectionIntelligentScanDelegateDesktopTestBase
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   sync_preferences::TestingPrefServiceSyncable pref_service_;
   NiceMock<MockOptimizationGuideKeyedService> mock_opt_guide_;
+  NiceMock<MockModelBroker> mock_model_broker_;
+  mojo::ReceiverSet<optimization_guide::mojom::ModelBroker>
+      model_broker_receivers_;
   testing::NiceMock<MockSession> session_;
   std::unique_ptr<ClientSideDetectionIntelligentScanDelegateDesktop> delegate_;
   base::HistogramTester histogram_tester_;
@@ -326,7 +357,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
           /*log_entry=*/nullptr));
   base::test::TestFuture<IntelligentScanResult> future;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future.GetCallback());
+                                  std::nullopt, future.GetCallback());
 
   EXPECT_TRUE(future.Get().execution_success);
   EXPECT_EQ(future.Get().model_version, 1000);
@@ -345,6 +376,40 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
   // metrics.
   histogram_tester_.ExpectTotalCount(
       "SBClientPhishing.OnDeviceModelExecutionSuccess", 0);
+}
+
+TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
+       StartIntelligentScan_TabScreenshotPropagatedToServerRequest) {
+  CreateDelegate(/*is_enhanced_protection_enabled=*/true);
+
+  optimization_guide::proto::ScamDetectionRequest expected_request;
+  *expected_request.mutable_rendered_text() = "test rendered text";
+  *expected_request.mutable_url() = "https://example.com";
+  expected_request.set_tab_screenshot("fake_screenshot_bytes");
+  optimization_guide::ModelExecutionOptions expected_options{};
+
+  optimization_guide::proto::ScamDetectionResponse returned_response;
+  returned_response.set_brand("test_brand");
+  returned_response.set_intent("test_intent");
+
+  EXPECT_CALL(
+      remote_model_executor_,
+      ExecuteModel(optimization_guide::ModelBasedCapabilityKey::kScamDetection,
+                   EqualsProto(expected_request),
+                   ::testing::Eq(expected_options),
+                   ::testing::A<RemoteModelExecutionCallback>()))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          optimization_guide::OptimizationGuideModelExecutionResult(
+              optimization_guide::AnyWrapProto(returned_response),
+              /*execution_info=*/nullptr),
+          /*log_entry=*/nullptr));
+  base::test::TestFuture<IntelligentScanResult> future;
+  delegate_->StartIntelligentScan(
+      "test rendered text", "https://example.com",
+      std::optional<std::string>("fake_screenshot_bytes"),
+      future.GetCallback());
+
+  EXPECT_TRUE(future.Get().execution_success);
 }
 
 TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
@@ -375,7 +440,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
           /*log_entry=*/nullptr));
   base::test::TestFuture<IntelligentScanResult> future;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future.GetCallback());
+                                  std::nullopt, future.GetCallback());
 
   EXPECT_TRUE(future.Get().execution_success);
 }
@@ -407,7 +472,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
           /*log_entry=*/nullptr));
   base::test::TestFuture<IntelligentScanResult> future;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future.GetCallback());
+                                  std::nullopt, future.GetCallback());
 
   EXPECT_FALSE(future.Get().execution_success);
   EXPECT_EQ(future.Get().brand, "");
@@ -434,7 +499,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
 
   base::test::TestFuture<IntelligentScanResult> future;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future.GetCallback());
+                                  std::nullopt, future.GetCallback());
 
   EXPECT_FALSE(future.Get().execution_success);
   EXPECT_EQ(future.Get().model_type, ModelType::kNotSupportedServerSide);
@@ -448,12 +513,12 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
 
   base::test::TestFuture<IntelligentScanResult> future1;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future1.GetCallback());
+                                  std::nullopt, future1.GetCallback());
   EXPECT_EQ(delegate_->GetAliveInquiryCountForTesting(), 1);
 
   base::test::TestFuture<IntelligentScanResult> future2;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future2.GetCallback());
+                                  std::nullopt, future2.GetCallback());
 
   EXPECT_EQ(delegate_->GetAliveInquiryCountForTesting(), 2);
 }
@@ -470,7 +535,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
       .Times(kMaxScansPerDay + 1);
 
   for (int i = 0; i < kMaxScansPerDay; ++i) {
-    delegate_->StartIntelligentScan("test", "https://example.com",
+    delegate_->StartIntelligentScan("test", "https://example.com", std::nullopt,
                                     base::DoNothing());
     histogram_tester_.ExpectBucketCount(
         "SBClientPhishing.ServerSideModelQuotaCountOnLookup", i + 1, 1);
@@ -485,8 +550,9 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
   {
     base::test::TestFuture<IntelligentScanResult> future;
     std::optional<base::UnguessableToken> token =
-        delegate_->StartIntelligentScan(
-            "test rendered text", "https://example.com", future.GetCallback());
+        delegate_->StartIntelligentScan("test rendered text",
+                                        "https://example.com", std::nullopt,
+                                        future.GetCallback());
     EXPECT_FALSE(token.has_value());
     ASSERT_TRUE(future.IsReady());
     EXPECT_FALSE(future.Get().execution_success);
@@ -504,8 +570,9 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
   {
     base::test::TestFuture<IntelligentScanResult> future;
     std::optional<base::UnguessableToken> token =
-        delegate_->StartIntelligentScan(
-            "test rendered text", "https://example.com", future.GetCallback());
+        delegate_->StartIntelligentScan("test rendered text",
+                                        "https://example.com", std::nullopt,
+                                        future.GetCallback());
     EXPECT_TRUE(token.has_value());
   }
   histogram_tester_.ExpectBucketCount(
@@ -534,7 +601,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
                 /*execution_info=*/nullptr),
             /*log_entry=*/nullptr));
     base::test::TestFuture<IntelligentScanResult> future;
-    delegate_->StartIntelligentScan("test", "https://example.com",
+    delegate_->StartIntelligentScan("test", "https://example.com", std::nullopt,
                                     future.GetCallback());
     EXPECT_FALSE(future.Get().execution_success);
     EXPECT_EQ(future.Get().model_type, ModelType::kServerSide);
@@ -547,8 +614,9 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
   {
     base::test::TestFuture<IntelligentScanResult> future;
     std::optional<base::UnguessableToken> token =
-        delegate_->StartIntelligentScan(
-            "test rendered text", "https://example.com", future.GetCallback());
+        delegate_->StartIntelligentScan("test rendered text",
+                                        "https://example.com", std::nullopt,
+                                        future.GetCallback());
     EXPECT_FALSE(token.has_value());
     ASSERT_TRUE(future.IsReady());
     EXPECT_FALSE(future.Get().execution_success);
@@ -571,7 +639,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
 
   // Fill up the quota.
   for (int i = 0; i < kMaxScansPerDay; ++i) {
-    delegate_->StartIntelligentScan("test", "https://example.com",
+    delegate_->StartIntelligentScan("test", "https://example.com", std::nullopt,
                                     base::DoNothing());
     histogram_tester_.ExpectBucketCount(
         "SBClientPhishing.ServerSideModelQuotaCountOnLookup", i + 1, 1);
@@ -585,7 +653,8 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
 
   // Now a scan should succeed.
   std::optional<base::UnguessableToken> token = delegate_->StartIntelligentScan(
-      "test rendered text", "https://example.com", base::DoNothing());
+      "test rendered text", "https://example.com", std::nullopt,
+      base::DoNothing());
   EXPECT_TRUE(token.has_value());
   histogram_tester_.ExpectBucketCount(
       "SBClientPhishing.ServerSideModelQuotaCountOnLookup", kMaxScansPerDay, 2);
@@ -597,11 +666,13 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
 
   std::optional<base::UnguessableToken> scan_id1 =
       delegate_->StartIntelligentScan("test rendered text",
-                                      "https://example.com", base::DoNothing());
+                                      "https://example.com", std::nullopt,
+                                      base::DoNothing());
   EXPECT_EQ(delegate_->GetAliveInquiryCountForTesting(), 1);
   std::optional<base::UnguessableToken> scan_id2 =
       delegate_->StartIntelligentScan("test rendered text",
-                                      "https://example.com", base::DoNothing());
+                                      "https://example.com", std::nullopt,
+                                      base::DoNothing());
   EXPECT_EQ(delegate_->GetAliveInquiryCountForTesting(), 2);
 
   // Cancel the inquiry after inquiry is created.
@@ -619,9 +690,9 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopTest,
   CreateDelegate(/*is_enhanced_protection_enabled=*/true);
 
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  base::DoNothing());
+                                  std::nullopt, base::DoNothing());
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  base::DoNothing());
+                                  std::nullopt, base::DoNothing());
   EXPECT_EQ(delegate_->GetAliveInquiryCountForTesting(), 2);
 
   SetEnhancedProtectionPrefForTests(&pref_service_, false);
@@ -712,7 +783,7 @@ TEST_F(ClientSideDetectionIntelligentScanDelegateDesktopServerModelRolloutTest,
 
   base::test::TestFuture<IntelligentScanResult> future;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future.GetCallback());
+                                  std::nullopt, future.GetCallback());
 
   EXPECT_TRUE(future.Get().execution_success);
   EXPECT_EQ(future.Get().model_version, 2000);
@@ -745,7 +816,8 @@ TEST_F(
 
   base::test::TestFuture<IntelligentScanResult> future1;
   std::optional<base::UnguessableToken> scan_id1 =
-      delegate_->StartIntelligentScan("", "", future1.GetCallback());
+      delegate_->StartIntelligentScan("", "", std::nullopt,
+                                      future1.GetCallback());
   EXPECT_FALSE(scan_id1->is_empty());
 
   testing::NiceMock<MockSession> session2;
@@ -759,7 +831,8 @@ TEST_F(
 
   base::test::TestFuture<IntelligentScanResult> future2;
   std::optional<base::UnguessableToken> scan_id2 =
-      delegate_->StartIntelligentScan("", "", future2.GetCallback());
+      delegate_->StartIntelligentScan("", "", std::nullopt,
+                                      future2.GetCallback());
 
   // Both scan IDs should still be alive.
   EXPECT_FALSE(scan_id1->is_empty());
@@ -779,7 +852,8 @@ TEST_F(
 
   base::test::TestFuture<IntelligentScanResult> future;
   std::optional<base::UnguessableToken> scan_id =
-      delegate_->StartIntelligentScan("", "", future.GetCallback());
+      delegate_->StartIntelligentScan("", "", std::nullopt,
+                                      future.GetCallback());
   EXPECT_FALSE(scan_id->is_empty());
 
   EXPECT_EQ(delegate_->GetAliveInquiryCountForTesting(), 1);
@@ -805,7 +879,8 @@ TEST_F(
 
   base::test::TestFuture<IntelligentScanResult> future1;
   std::optional<base::UnguessableToken> scan_id1 =
-      delegate_->StartIntelligentScan("", "", future1.GetCallback());
+      delegate_->StartIntelligentScan("", "", std::nullopt,
+                                      future1.GetCallback());
   EXPECT_FALSE(scan_id1->is_empty());
 
   testing::NiceMock<MockSession> session2;
@@ -819,7 +894,8 @@ TEST_F(
 
   base::test::TestFuture<IntelligentScanResult> future2;
   std::optional<base::UnguessableToken> scan_id2 =
-      delegate_->StartIntelligentScan("", "", future2.GetCallback());
+      delegate_->StartIntelligentScan("", "", std::nullopt,
+                                      future2.GetCallback());
 
   // Both scan IDs should still be alive.
   EXPECT_FALSE(scan_id1->is_empty());
@@ -853,7 +929,7 @@ TEST_F(
           }));
 
   base::test::TestFuture<IntelligentScanResult> future;
-  delegate_->StartIntelligentScan("", "", future.GetCallback());
+  delegate_->StartIntelligentScan("", "", std::nullopt, future.GetCallback());
 
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelSessionCreationSuccess", true, 1);
@@ -892,7 +968,7 @@ TEST_F(
           }));
 
   base::test::TestFuture<IntelligentScanResult> future;
-  delegate_->StartIntelligentScan("", "", future.GetCallback());
+  delegate_->StartIntelligentScan("", "", std::nullopt, future.GetCallback());
 
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelSessionCreationSuccess", true, 1);
@@ -934,7 +1010,7 @@ TEST_F(
 
   base::test::TestFuture<IntelligentScanResult> future;
   delegate_->StartIntelligentScan("test rendered text", "https://example.com",
-                                  future.GetCallback());
+                                  std::nullopt, future.GetCallback());
 
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelSessionCreationSuccess", true, 1);
@@ -981,7 +1057,8 @@ TEST_F(
 
   // Create an empty callback.
   IntelligentScanDelegate::IntelligentScanDoneCallback host_callback;
-  delegate_->StartIntelligentScan("", "", std::move(host_callback));
+  delegate_->StartIntelligentScan("", "", std::nullopt,
+                                  std::move(host_callback));
 
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelSessionCreationSuccess", true, 1);
@@ -1018,6 +1095,7 @@ TEST_F(
   optimization_guide::OnDeviceModelAvailabilityObserver* availability_observer =
       nullptr;
   base::RunLoop run_loop_for_add_observer;
+  EXPECT_CALL(mock_model_broker_, RequestAssetsFor("scam_detection")).Times(1);
   EXPECT_CALL(mock_opt_guide_, AddOnDeviceModelAvailabilityChangeObserver(_, _))
       .WillOnce(
           [&](optimization_guide::mojom::OnDeviceFeature feature,
@@ -1029,6 +1107,7 @@ TEST_F(
   SetEnhancedProtectionPrefForTests(&pref_service_, true);
 
   run_loop_for_add_observer.Run();
+  task_environment_.RunUntilIdle();
   CHECK(availability_observer);
 
   // Now that the delegate is observing, send `kConfigNotAvailableForFeature`
@@ -1054,6 +1133,11 @@ TEST_F(
       optimization_guide::OnDeviceModelEligibilityReason::
           kLanguageDetectionModelNotAvailable);
 
+  availability_observer->OnDeviceModelAvailabilityChanged(
+      optimization_guide::mojom::OnDeviceFeature::kScamDetection,
+      optimization_guide::OnDeviceModelEligibilityReason::
+          kNoOnDeviceFeatureUsed);
+
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelDownloadSuccess", true, 0);
 
@@ -1078,31 +1162,81 @@ TEST_F(
 
 TEST_F(
     ClientSideDetectionIntelligentScanDelegateDesktopTestWithServerModelDisabled,
-    TestOnDeviceModelFetchSuccessImmediateSessionCreation) {
+    TestOnDeviceModelFetchSuccessAlreadyEligible) {
   CreateDelegate(/*is_enhanced_protection_enabled=*/false);
   EXPECT_EQ(delegate_->GetIntelligentScanModelType(
                 /*log_failed_eligibility_reason=*/true),
             ModelType::kNotSupportedOnDevice);
 
-  testing::NiceMock<MockSession> session;
-  EXPECT_CALL(mock_opt_guide_, StartSession(_, _, _))
+  EXPECT_CALL(mock_opt_guide_, CreateModelBrokerClient()).Times(1);
+  EXPECT_CALL(mock_model_broker_, RequestAssetsFor("scam_detection")).Times(1);
+  EXPECT_CALL(mock_opt_guide_,
+              GetOnDeviceModelEligibility(
+                  optimization_guide::mojom::OnDeviceFeature::kScamDetection))
       .WillOnce(
-          [&](optimization_guide::mojom::OnDeviceFeature feature,
-              const optimization_guide::SessionConfigParams& config_params,
-              base::WeakPtr<OptimizationGuideLogger> logger) {
-            return std::make_unique<NiceMock<MockSession>>(&session);
-          });
-  // No need to add the observer because the session is created immediately.
+          Return(optimization_guide::OnDeviceModelEligibilityReason::kSuccess));
+  // Must not start a session (which loads the model onto the GPU) just to check
+  // availability.
+  EXPECT_CALL(mock_opt_guide_, StartSession(_, _, _)).Times(0);
+  // No need to add the observer because the model is already eligible.
   EXPECT_CALL(mock_opt_guide_, AddOnDeviceModelAvailabilityChangeObserver(_, _))
       .Times(0);
 
   SetEnhancedProtectionPrefForTests(&pref_service_, true);
+  task_environment_.RunUntilIdle();
 
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelDownloadSuccess", true, 1);
   EXPECT_EQ(delegate_->GetIntelligentScanModelType(
                 /*log_failed_eligibility_reason=*/true),
             ModelType::kOnDevice);
+}
+
+TEST_F(
+    ClientSideDetectionIntelligentScanDelegateDesktopTestWithServerModelDisabled,
+    TestOnDeviceModelAlreadyEligibleDisableAndReenable) {
+  CreateDelegate(/*is_enhanced_protection_enabled=*/false);
+  EXPECT_CALL(mock_opt_guide_,
+              GetOnDeviceModelEligibility(
+                  optimization_guide::mojom::OnDeviceFeature::kScamDetection))
+      .Times(2)
+      .WillRepeatedly(
+          Return(optimization_guide::OnDeviceModelEligibilityReason::kSuccess));
+  EXPECT_CALL(mock_model_broker_, RequestAssetsFor("scam_detection")).Times(2);
+  EXPECT_CALL(mock_opt_guide_,
+              RemoveOnDeviceModelAvailabilityChangeObserver(_, _))
+      .Times(0);
+
+  SetEnhancedProtectionPrefForTests(&pref_service_, true);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(delegate_->GetIntelligentScanModelType(
+                /*log_failed_eligibility_reason=*/false),
+            ModelType::kOnDevice);
+
+  SetEnhancedProtectionPrefForTests(&pref_service_, false);
+  EXPECT_EQ(delegate_->GetIntelligentScanModelType(
+                /*log_failed_eligibility_reason=*/false),
+            ModelType::kNotSupportedOnDevice);
+
+  SetEnhancedProtectionPrefForTests(&pref_service_, true);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(delegate_->GetIntelligentScanModelType(
+                /*log_failed_eligibility_reason=*/false),
+            ModelType::kOnDevice);
+}
+
+TEST_F(
+    ClientSideDetectionIntelligentScanDelegateDesktopTestWithServerModelDisabled,
+    TestOnDeviceModelPendingAssetRequestCancelledOnDisable) {
+  CreateDelegate(/*is_enhanced_protection_enabled=*/false);
+  EXPECT_CALL(mock_opt_guide_, CreateModelBrokerClient()).Times(0);
+  EXPECT_CALL(mock_model_broker_, RequestAssetsFor(_)).Times(0);
+
+  // Enable and immediately disable Enhanced Protection before the BEST_EFFORT
+  // asset-request task executes.
+  SetEnhancedProtectionPrefForTests(&pref_service_, true);
+  SetEnhancedProtectionPrefForTests(&pref_service_, false);
+  task_environment_.RunUntilIdle();
 }
 
 TEST_F(
@@ -1153,13 +1287,13 @@ TEST_F(
     TestModelEligibilityReasonCheckAtFailedInquiry) {
   CreateDelegate(/*is_enhanced_protection_enabled=*/false);
 
-  // The below function is called by the delegate when calling
-  // GetIntelligentScanModelType, but the on device model is not available yet.
+  // Called once when checking initial availability on ESB enable and once when
+  // logging the eligibility reason at inquiry failure.
   EXPECT_CALL(mock_opt_guide_, GetOnDeviceModelEligibility(_))
-      .WillOnce([&](optimization_guide::mojom::OnDeviceFeature feature) {
-        return optimization_guide::OnDeviceModelEligibilityReason::
-            kModelToBeInstalled;
-      });
+      .Times(2)
+      .WillRepeatedly(
+          Return(optimization_guide::OnDeviceModelEligibilityReason::
+                     kModelToBeInstalled));
 
   // We will start listening to the on device model when enhanced protection is
   // enabled, so we expect the call below.
@@ -1374,7 +1508,7 @@ TEST_F(
           }));
 
   base::test::TestFuture<IntelligentScanResult> future;
-  delegate_->StartIntelligentScan("", "", future.GetCallback());
+  delegate_->StartIntelligentScan("", "", std::nullopt, future.GetCallback());
 
   histogram_tester_.ExpectUniqueSample(
       "SBClientPhishing.OnDeviceModelSessionCreationSuccess", true, 1);

@@ -35,6 +35,7 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemUtils;
 import org.chromium.chrome.browser.app.appmenu.AppMenuPropertiesDelegateImpl;
 import org.chromium.chrome.browser.bookmarks.BookmarkImageFetcher;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
+import org.chromium.chrome.browser.contextual_tasks.ContextualTasksUtils;
 import org.chromium.chrome.browser.device.DeviceConditions;
 import org.chromium.chrome.browser.enterprise.util.ManagedBrowserUtils;
 import org.chromium.chrome.browser.feed.FeedFeatures;
@@ -57,6 +58,7 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.omaha.UpdateMenuItemHelper;
 import org.chromium.chrome.browser.open_in_app.OpenInAppMenuItemProvider;
 import org.chromium.chrome.browser.preferences.Pref;
+import org.chromium.chrome.browser.printing.PrintingDelegate;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.readaloud.ReadAloudController;
 import org.chromium.chrome.browser.recent_tabs.ForeignSessionHelper;
@@ -488,6 +490,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
         // Lens Overlay
         if (shouldShowLensOverlayItem(currentTab)) modelList.add(buildLensOverlayItem(currentTab));
 
+        // Ask Google about this page
+        if (shouldShowAskGoogleItem(currentTab)) modelList.add(buildAskGoogleItem(currentTab));
+
         // Translate
         if (shouldShowTranslateMenuItem(currentTab)) {
             modelList.add(buildTranslateMenuItem(currentTab, shouldShowIconBeforeItem));
@@ -700,6 +705,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
 
         // Lens Overlay
         if (shouldShowLensOverlayItem(currentTab)) modelList.add(buildLensOverlayItem(currentTab));
+
+        // Ask Google about this page
+        if (shouldShowAskGoogleItem(currentTab)) modelList.add(buildAskGoogleItem(currentTab));
 
         // Translate
         if (shouldShowTranslateMenuItem(currentTab)) {
@@ -1161,8 +1169,9 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
 
         // Check if printing is specifically enabled in user preferences for the current profile.
         Profile profile = currentTab.getProfile();
-        boolean isPrintingEnabled = UserPrefs.get(profile).getBoolean(Pref.PRINTING_ENABLED);
-        if (!isPrintingEnabled) {
+        PrintingDelegate printingDelegate = PrintingDelegate.getInstance();
+        if (printingDelegate == null
+                || !printingDelegate.isPrintingEnabled(UserPrefs.get(profile))) {
             return false;
         }
 
@@ -1504,9 +1513,8 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
                     mDecorView.getWidth()
                             < DeviceFormFactor.getNonMultiDisplayMinimumTabletWidthPx(mContext);
             boolean appMenuIconsHiddenForWidth =
-                    ChromeFeatureList.sToolbarTabletResizeRefactor.isEnabled()
-                            && mToolbarManager.areAnyToolbarComponentsMissingForWidth(
-                                    ToolbarUtils.APP_MENU_ICON_ROW_COMPONENTS);
+                    mToolbarManager.areAnyToolbarComponentsMissingForWidth(
+                            ToolbarUtils.APP_MENU_ICON_ROW_COMPONENTS);
             shouldShowIconRow = widthOnTabletBelowMinimum || appMenuIconsHiddenForWidth;
         }
 
@@ -1556,6 +1564,26 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
         model.set(
                 AppMenuItemProperties.ENABLED, !LensOverlayTabHelper.isOverlayShowing(currentTab));
 
+        return new MVCListAdapter.ListItem(AppMenuHandler.AppMenuItemType.STANDARD, model);
+    }
+
+    private boolean shouldShowAskGoogleItem(@Nullable Tab currentTab) {
+        return ContextualTasksUtils.shouldShowAskGoogleEntryPoint(
+                currentTab, ChromeFeatureList.sContextualTasksEntryPointsAppMenu);
+    }
+
+    private MVCListAdapter.ListItem buildAskGoogleItem(@Nullable Tab currentTab) {
+        assert shouldShowAskGoogleItem(currentTab);
+        PropertyModel model =
+                AppMenuItemUtils.buildModelForStandardMenuItem(
+                        mContext,
+                        getAppMenuItemTheme(),
+                        R.id.ask_google_about_page_menu_id,
+                        R.string.contextual_search_open_lens_action_label,
+                        shouldShowIconBeforeItem()
+                                ? R.drawable.ic_search_spark_24dp
+                                : Resources.ID_NULL,
+                        isMenuIconAtStart());
         return new MVCListAdapter.ListItem(AppMenuHandler.AppMenuItemType.STANDARD, model);
     }
 

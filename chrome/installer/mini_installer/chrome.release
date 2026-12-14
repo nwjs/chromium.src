@@ -39,7 +39,6 @@ vk_swiftshader.dll: %(ChromeDir)s\
 vk_swiftshader_icd.json: %(ChromeDir)s\
 vulkan-1.dll: %(ChromeDir)s\
 v8_context_snapshot.bin: %(ChromeDir)s\
-
 #
 # Sub directories living in the version dir
 #

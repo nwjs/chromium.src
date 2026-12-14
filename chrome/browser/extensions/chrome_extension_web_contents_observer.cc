@@ -14,7 +14,7 @@
 #include "chrome/browser/extensions/chrome_extension_frame_host.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/window_controller.h"
-#include "chrome/common/url_constants.h"
+#include "chrome/common/webui_url_constants.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/child_process_security_policy.h"
@@ -213,7 +213,7 @@ void ChromeExtensionWebContentsObserver::SetUpRenderFrameHost(
   // Components of chrome that are implemented as extensions or platform apps
   // are allowed to use chrome://resources/ and chrome://theme/ URLs.
   if ((extension->is_extension() || extension->is_platform_app()) &&
-      (Manifest::IsComponentLocation(extension->location()) || extension->is_nwjs_app())) {
+      Manifest::IsComponentLocation(extension->location())) {
     policy->GrantRequestOrigin(
         process_id, url::Origin::Create(GURL(blink::kChromeUIResourcesURL)));
     policy->GrantRequestOrigin(
@@ -225,9 +225,25 @@ void ChromeExtensionWebContentsObserver::SetUpRenderFrameHost(
   // not allowed because they are served via web servers (and are generally
   // never given access to Chrome APIs).
   if (extension->is_extension() || extension->is_legacy_packaged_app() ||
-      extension->is_nwjs_app() ||
       (extension->is_platform_app() &&
        Manifest::IsComponentLocation(extension->location()))) {
+    policy->GrantRequestOrigin(
+        process_id, url::Origin::Create(GURL(chrome::kChromeUIFaviconURL)));
+    policy->GrantRequestOrigin(
+        process_id,
+        url::Origin::Create(GURL(chrome::kChromeUIExtensionIconURL)));
+  }
+
+  // NW.js apps are never component extensions, so the table above grants them
+  // nothing. Grant them the same WebUI origins that component extensions and
+  // component platform apps get: chrome://resources/ and chrome://theme/ (for
+  // shared WebUI resources), plus chrome://favicon/ and
+  // chrome://extension-icon/ (for icons).
+  if (extension->is_nwjs_app()) {
+    policy->GrantRequestOrigin(
+        process_id, url::Origin::Create(GURL(blink::kChromeUIResourcesURL)));
+    policy->GrantRequestOrigin(
+        process_id, url::Origin::Create(GURL(chrome::kChromeUIThemeURL)));
     policy->GrantRequestOrigin(
         process_id, url::Origin::Create(GURL(chrome::kChromeUIFaviconURL)));
     policy->GrantRequestOrigin(

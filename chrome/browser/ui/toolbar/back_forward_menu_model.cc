@@ -38,9 +38,9 @@
 #include "ui/base/accelerators/menu_label_accelerator_util.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -209,7 +209,9 @@ void BackForwardMenuModel::ActivatedAt(size_t index) {
 }
 
 void BackForwardMenuModel::ActivatedAt(size_t index, int event_flags) {
-  CHECK(!IsSeparator(index), base::NotFatalUntil::M162);
+  // TODO(crbug.com/586448594): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!IsSeparator(index));
 
   std::optional<MenuSection> section = GetSectionForIndex(index);
   if (!section.has_value()) {
@@ -259,7 +261,7 @@ void BackForwardMenuModel::ActivatedAt(size_t index, int event_flags) {
   std::optional<size_t> controller_index = MenuIndexToNavEntryIndex(index);
   CHECK(controller_index.has_value(), base::NotFatalUntil::M162);
 
-  WindowOpenDisposition disposition =
+  ui::mojom::WindowOpenDisposition disposition =
       ui::DispositionFromEventFlags(event_flags);
   if (browser_window_interface_) {
     chrome::NavigateToIndexWithDisposition(

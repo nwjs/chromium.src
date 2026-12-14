@@ -15,7 +15,9 @@
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_command_line.h"
+#include "chrome/browser/infobars/confirm_infobar_creation_allowlist.h"
 #include "chrome/browser/infobars/confirm_infobar_creator.h"
 #include "chrome/browser/infobars/infobar_spec.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
@@ -26,6 +28,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
+#include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/infobars/content/content_infobar_manager.h"
@@ -33,6 +37,7 @@
 #include "components/infobars/core/infobar.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "components/infobars/core/infobars_switches.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/vector_icons/vector_icons.h"
@@ -44,9 +49,9 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/models/image_model.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/test/mock_base_window.h"
 #include "ui/base/ui_base_types.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/gfx/switches.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/controls/label.h"
@@ -234,6 +239,28 @@ class DetachedWebContentsActionObserver : public InfoBarManager::Observer {
       observation_{this};
 };
 
+class HideOnAddObserver : public InfoBarManager::Observer {
+ public:
+  HideOnAddObserver(InfoBarManager* tab_manager,
+                    BrowserInfoBarManager* browser_manager,
+                    InfoBarDelegate::InfoBarIdentifier identifier)
+      : browser_manager_(browser_manager), identifier_(identifier) {
+    observation_.Observe(tab_manager);
+  }
+
+  void OnInfoBarAdded(InfoBar* infobar) override {
+    if (infobar->GetIdentifier() == identifier_) {
+      browser_manager_->Hide(identifier_);
+    }
+  }
+
+ private:
+  raw_ptr<BrowserInfoBarManager> browser_manager_;
+  InfoBarDelegate::InfoBarIdentifier identifier_;
+  base::ScopedObservation<InfoBarManager, InfoBarManager::Observer>
+      observation_{this};
+};
+
 }  // namespace
 
 class BrowserInfoBarManagerUnitTest : public testing::Test {
@@ -380,8 +407,9 @@ TEST_F(BrowserInfoBarManagerUnitTest, ReplaceEdgeCases) {
   EXPECT_EQ(u"Buttonless",
             replaced->delegate()->AsConfirmInfoBarDelegate()->GetMessageText());
 
-  std::unique_ptr<infobars::InfoBar> unowned_infobar =
-      CreateConfirmInfoBar(std::make_unique<DummyConfirmDelegate>());
+  std::unique_ptr<infobars::InfoBar> unowned_infobar = CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
+      std::make_unique<DummyConfirmDelegate>());
   ASSERT_EQ(nullptr, unowned_infobar->owner());
   EXPECT_EQ(nullptr, manager()->Replace(unowned_infobar.get(), id_buttonless));
 
@@ -425,8 +453,9 @@ TEST_F(BrowserInfoBarManagerUnitTest, HideOverloadsAndTrackedGlobalInstances) {
                           .SetScope(InfoBarScope::kGlobal)
                           .Build());
 
-  std::unique_ptr<infobars::InfoBar> unowned_infobar =
-      CreateConfirmInfoBar(std::make_unique<DummyConfirmDelegate>());
+  std::unique_ptr<infobars::InfoBar> unowned_infobar = CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForTesting(),
+      std::make_unique<DummyConfirmDelegate>());
   manager()->Hide(unowned_infobar.get());
 
   manager()->Hide(unregistered_id);
@@ -746,9 +775,8 @@ TEST_F(BrowserInfoBarManagerUnitTest,
           .AddExtraButton(u"Extra", base::DoNothing())
           .SetDismissAction(base::DoNothing())
           .SetInlineLinkCallback(base::BindLambdaForTesting(
-              [](content::WebContents*, size_t, WindowOpenDisposition) {
-                return false;
-              }))
+              [](content::WebContents*, size_t,
+                 ui::mojom::WindowOpenDisposition) { return false; }))
           .SetResultCallback(base::BindLambdaForTesting(
               [&](content::WebContents*, InfoBarResult result) {
                 results.push_back(result);
@@ -819,25 +847,26 @@ TEST_F(BrowserInfoBarManagerUnitTest,
   EXPECT_FALSE(infobar3->delegate()
                    ->AsConfirmInfoBarDelegate()
                    ->InlineSubstitutionLinkClicked(
-                       0u, WindowOpenDisposition::kCurrentTab));
+                       0u, ui::mojom::WindowOpenDisposition::kCurrentTab));
   EXPECT_FALSE(infobar3->delegate()->LinkClicked(
-      WindowOpenDisposition::kNewBackgroundTab));
+      ui::mojom::WindowOpenDisposition::kNewBackgroundTab));
   ContentInfoBarManager::FromWebContents(contents)->RemoveInfoBar(infobar3);
   ASSERT_EQ(1u, results.size());
   EXPECT_EQ(InfoBarResult::kLinkClicked, results[0]);
 
   results.clear();
   InfoBarShowParams inline_params;
-  inline_params.inline_link_callback =
-      base::BindLambdaForTesting([](content::WebContents*, size_t,
-                                    WindowOpenDisposition) { return true; });
+  inline_params.inline_link_callback = base::BindLambdaForTesting(
+      [](content::WebContents*, size_t, ui::mojom::WindowOpenDisposition) {
+        return true;
+      });
   infobars::InfoBar* infobar4 =
       manager()->Show(tab, id, std::move(inline_params));
   ASSERT_NE(nullptr, infobar4);
   EXPECT_TRUE(infobar4->delegate()
                   ->AsConfirmInfoBarDelegate()
                   ->InlineSubstitutionLinkClicked(
-                      0u, WindowOpenDisposition::kCurrentTab));
+                      0u, ui::mojom::WindowOpenDisposition::kCurrentTab));
   infobar4->RemoveSelf();
   ASSERT_EQ(1u, results.size());
   EXPECT_EQ(InfoBarResult::kLinkClicked, results[0]);
@@ -847,7 +876,7 @@ TEST_F(BrowserInfoBarManagerUnitTest,
   infobars::InfoBar* infobar5 = nullptr;
   InfoBarShowParams inline_hide_params;
   inline_hide_params.inline_link_callback = base::BindLambdaForTesting(
-      [&](content::WebContents*, size_t, WindowOpenDisposition) {
+      [&](content::WebContents*, size_t, ui::mojom::WindowOpenDisposition) {
         manager()->Hide(infobar5);
         return true;
       });
@@ -856,7 +885,7 @@ TEST_F(BrowserInfoBarManagerUnitTest,
   EXPECT_TRUE(infobar5->delegate()
                   ->AsConfirmInfoBarDelegate()
                   ->InlineSubstitutionLinkClicked(
-                      0u, WindowOpenDisposition::kCurrentTab));
+                      0u, ui::mojom::WindowOpenDisposition::kCurrentTab));
   infobar5->RemoveSelf();
   EXPECT_TRUE(results.empty());
 }
@@ -931,18 +960,19 @@ TEST_F(BrowserInfoBarManagerUnitTest, GlobalCascadeCloseAndTeardown) {
   const auto global_id = InfoBarDelegate::TEST_INFOBAR;
   std::vector<InfoBarResult> results;
 
-  manager()->Register(InfoBarSpec::Builder(global_id)
-                          .SetMessageText(u"Global")
-                          .SetScope(InfoBarScope::kGlobal)
-                          .AddOkButton(u"OK", base::DoNothing())
-                          .SetInlineLinkCallback(base::BindLambdaForTesting(
-                              [](content::WebContents*, size_t,
-                                 WindowOpenDisposition) { return true; }))
-                          .SetResultCallback(base::BindLambdaForTesting(
-                              [&](content::WebContents*, InfoBarResult result) {
-                                results.push_back(result);
-                              }))
-                          .Build());
+  manager()->Register(
+      InfoBarSpec::Builder(global_id)
+          .SetMessageText(u"Global")
+          .SetScope(InfoBarScope::kGlobal)
+          .AddOkButton(u"OK", base::DoNothing())
+          .SetInlineLinkCallback(base::BindLambdaForTesting(
+              [](content::WebContents*, size_t,
+                 ui::mojom::WindowOpenDisposition) { return true; }))
+          .SetResultCallback(base::BindLambdaForTesting(
+              [&](content::WebContents*, InfoBarResult result) {
+                results.push_back(result);
+              }))
+          .Build());
 
   auto browser1 = CreateBrowserWindow();
   content::WebContents* b1_tab0 = browser1->AddTab();
@@ -982,7 +1012,7 @@ TEST_F(BrowserInfoBarManagerUnitTest, GlobalCascadeCloseAndTeardown) {
   EXPECT_TRUE(b2_infobar->delegate()
                   ->AsConfirmInfoBarDelegate()
                   ->InlineSubstitutionLinkClicked(
-                      0u, WindowOpenDisposition::kCurrentTab));
+                      0u, ui::mojom::WindowOpenDisposition::kCurrentTab));
   b2_infobar->RemoveSelf();
   EXPECT_EQ(0u,
             ContentInfoBarManager::FromWebContents(b1_tab0)->infobars().size());
@@ -1028,6 +1058,265 @@ TEST_F(BrowserInfoBarManagerUnitTest, GlobalCascadeCloseAndTeardown) {
   DetachedWebContentsActionObserver detached_observer(
       manager(), ContentInfoBarManager::FromWebContents(b4_tab0), global_id);
   browser4->Close(/*remove_infobars_before_closing_tabs=*/false);
+}
+
+TEST_F(BrowserInfoBarManagerUnitTest,
+       PromotionalSpecsRespectPromotionsEnabledPref) {
+  const auto promo_tab_id = InfoBarDelegate::TEST_INFOBAR;
+  const auto promo_global_id =
+      InfoBarDelegate::DEFAULT_BROWSER_INFOBAR_DELEGATE;
+  const auto non_promo_tab_id = InfoBarDelegate::PAGE_INFO_INFOBAR_DELEGATE;
+
+  manager()->Register(InfoBarSpec::Builder(promo_tab_id)
+                          .SetMessageText(u"Promo Tab")
+                          .SetScope(InfoBarScope::kTab)
+                          .SetIsPromotional(true)
+                          .SetAllowDuplicates(true)
+                          .Build());
+  manager()->Register(InfoBarSpec::Builder(promo_global_id)
+                          .SetMessageText(u"Promo Global")
+                          .SetScope(InfoBarScope::kGlobal)
+                          .SetIsPromotional(true)
+                          .Build());
+  manager()->Register(InfoBarSpec::Builder(non_promo_tab_id)
+                          .SetMessageText(u"Non-Promo Tab")
+                          .SetScope(InfoBarScope::kTab)
+                          .Build());
+
+  auto browser = CreateBrowserWindow();
+  content::WebContents* contents = browser->AddTab();
+  tabs::TabInterface* tab = browser->tab_strip_model().GetActiveTab();
+  auto* content_manager = ContentInfoBarManager::FromWebContents(contents);
+
+  PrefService* local_state = TestingBrowserProcess::GetGlobal()->local_state();
+  ASSERT_NE(nullptr, local_state);
+
+  base::HistogramTester histogram_tester;
+
+  // When promotions are disabled by policy/pref, promotional infobars are
+  // suppressed across Show(), Replace(), and ShowGlobally(), while
+  // non-promotional infobars still show.
+  local_state->SetBoolean(prefs::kPromotionsEnabled, false);
+
+  EXPECT_EQ(nullptr, manager()->Show(tab, promo_tab_id));
+  EXPECT_FALSE(manager()->ShowGlobally(promo_global_id));
+  EXPECT_EQ(0u, content_manager->infobars().size());
+  histogram_tester.ExpectBucketCount("InfoBar.Centralized.SuppressedByPolicy",
+                                     promo_tab_id, 1);
+  histogram_tester.ExpectBucketCount("InfoBar.Centralized.SuppressedByPolicy",
+                                     promo_global_id, 1);
+
+  infobars::InfoBar* non_promo = manager()->Show(tab, non_promo_tab_id);
+  ASSERT_NE(nullptr, non_promo);
+  EXPECT_EQ(1u, content_manager->infobars().size());
+
+  // Replacing a shown infobar with a promotional spec is also suppressed.
+  EXPECT_EQ(nullptr, manager()->Replace(non_promo, promo_tab_id));
+  EXPECT_EQ(1u, content_manager->infobars().size());
+  EXPECT_EQ(non_promo_tab_id,
+            content_manager->infobars()[0]->delegate()->GetIdentifier());
+  histogram_tester.ExpectBucketCount("InfoBar.Centralized.SuppressedByPolicy",
+                                     promo_tab_id, 2);
+
+  // Re-enabling promotions allows promotional infobars to be shown and
+  // replaced.
+  local_state->SetBoolean(prefs::kPromotionsEnabled, true);
+
+  infobars::InfoBar* replaced = manager()->Replace(non_promo, promo_tab_id);
+  ASSERT_NE(nullptr, replaced);
+  EXPECT_EQ(promo_tab_id, replaced->delegate()->GetIdentifier());
+
+  EXPECT_NE(nullptr, manager()->Show(tab, promo_tab_id));
+  EXPECT_TRUE(manager()->ShowGlobally(promo_global_id));
+  EXPECT_EQ(3u, content_manager->infobars().size());
+}
+
+TEST_F(BrowserInfoBarManagerUnitTest, ShowAndHideForNonTabWebContents) {
+  const auto id = InfoBarDelegate::COLLECTED_COOKIES_INFOBAR_DELEGATE;
+  content::WebContents* callback_contents = nullptr;
+  manager()->Register(
+      InfoBarSpec::Builder(id)
+          .SetMessageText(u"Reload needed")
+          .SetScope(InfoBarScope::kTab)
+          .AddOkButton(u"Reload",
+                       base::BindLambdaForTesting([&](content::WebContents* c) {
+                         callback_contents = c;
+                       }))
+          .Build());
+
+  auto browser1 = CreateBrowserWindow();
+  auto browser2 = CreateBrowserWindow();
+
+  std::unique_ptr<content::WebContents> side_panel_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_.get(),
+                                                        nullptr);
+  ContentInfoBarManager::CreateForWebContents(side_panel_contents.get());
+  ASSERT_EQ(nullptr, tabs::TabInterface::MaybeGetFromContents(
+                         side_panel_contents.get()));
+  webui::SetBrowserWindowInterface(side_panel_contents.get(),
+                                   &browser1->window());
+
+  auto* content_manager =
+      ContentInfoBarManager::FromWebContents(side_panel_contents.get());
+  base::HistogramTester histogram_tester;
+
+  infobars::InfoBar* infobar = manager()->Show(side_panel_contents.get(), id);
+  ASSERT_NE(nullptr, infobar);
+  ASSERT_EQ(1u, content_manager->infobars().size());
+  histogram_tester.ExpectBucketCount("InfoBar.Centralized.Show", id, 1);
+
+  EXPECT_TRUE(infobar->delegate()->AsConfirmInfoBarDelegate()->Accept());
+  content_manager->RemoveInfoBar(infobar);
+  EXPECT_EQ(side_panel_contents.get(), callback_contents);
+  histogram_tester.ExpectBucketCount("InfoBar.Centralized.Accept", id, 1);
+
+  // Re-show and verify browser-filtered `Hide()` resolves the embedding
+  // browser via `webui::GetBrowserWindowInterface()`.
+  ASSERT_NE(nullptr, manager()->Show(side_panel_contents.get(), id));
+  ASSERT_EQ(1u, content_manager->infobars().size());
+
+  manager()->Hide(id,
+                  base::BindLambdaForTesting([&](BrowserWindowInterface* b) {
+                    return b == &browser2->window();
+                  }));
+  EXPECT_EQ(1u, content_manager->infobars().size());
+
+  manager()->Hide(id,
+                  base::BindLambdaForTesting([&](BrowserWindowInterface* b) {
+                    return b == &browser1->window();
+                  }));
+  EXPECT_EQ(0u, content_manager->infobars().size());
+
+  webui::SetBrowserWindowInterface(side_panel_contents.get(), nullptr);
+}
+
+TEST_F(BrowserInfoBarManagerUnitTest,
+       PrepareForActiveTabChangePopulatesIncomingTabAndPreservesOrder) {
+  EXPECT_EQ(nullptr, BrowserInfoBarManager::From(nullptr));
+
+  constexpr auto lower_id = InfoBarDelegate::TEST_INFOBAR;
+  constexpr auto higher_id = InfoBarDelegate::DEFAULT_BROWSER_INFOBAR_DELEGATE;
+  static_assert(higher_id > lower_id);
+
+  std::vector<InfoBarResult> results;
+  auto record_result = base::BindLambdaForTesting(
+      [&](content::WebContents*, InfoBarResult result) {
+        results.push_back(result);
+      });
+
+  auto browser_filter =
+      base::BindLambdaForTesting([](BrowserWindowInterface* bwi) {
+        return bwi->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL;
+      });
+
+  manager()->Register(InfoBarSpec::Builder(higher_id)
+                          .SetMessageText(u"First Global")
+                          .SetScope(InfoBarScope::kGlobal)
+                          .SetBrowserFilter(browser_filter)
+                          .SetResultCallback(record_result)
+                          .Build());
+  manager()->Register(InfoBarSpec::Builder(lower_id)
+                          .SetMessageText(u"Second Global")
+                          .SetScope(InfoBarScope::kGlobal)
+                          .SetBrowserFilter(browser_filter)
+                          .SetResultCallback(record_result)
+                          .Build());
+
+  auto fake_browser = CreateBrowserWindow();
+  content::WebContents* tab0 = fake_browser->AddTab(/*foreground=*/true);
+  content::WebContents* tab1 = fake_browser->AddTab(/*foreground=*/false);
+
+  manager()->PrepareForActiveTabChange(&fake_browser->window());
+  EXPECT_EQ(0u,
+            ContentInfoBarManager::FromWebContents(tab0)->infobars().size());
+
+  ASSERT_TRUE(manager()->ShowGlobally(higher_id));
+  ASSERT_TRUE(manager()->ShowGlobally(lower_id));
+
+  auto* tab0_manager = ContentInfoBarManager::FromWebContents(tab0);
+  auto* tab1_manager = ContentInfoBarManager::FromWebContents(tab1);
+  ASSERT_EQ(2u, tab0_manager->infobars().size());
+  EXPECT_EQ(higher_id, tab0_manager->infobars()[0]->GetIdentifier());
+  EXPECT_EQ(lower_id, tab0_manager->infobars()[1]->GetIdentifier());
+  EXPECT_EQ(0u, tab1_manager->infobars().size());
+
+  // Mirror Browser::OnActiveTabChanged(): prepare before notifying.
+  fake_browser->tab_strip_model().ActivateTabAt(1);
+  manager()->PrepareForActiveTabChange(&fake_browser->window());
+
+  ASSERT_EQ(2u, tab1_manager->infobars().size());
+  infobars::InfoBar* tab1_first = tab1_manager->infobars()[0];
+  infobars::InfoBar* tab1_second = tab1_manager->infobars()[1];
+  EXPECT_EQ(higher_id, tab1_first->GetIdentifier());
+  EXPECT_EQ(lower_id, tab1_second->GetIdentifier());
+  EXPECT_EQ(2u, tab0_manager->infobars().size());
+
+  fake_browser->NotifyActiveTabChanged();
+
+  EXPECT_EQ(0u, tab0_manager->infobars().size());
+  ASSERT_EQ(2u, tab1_manager->infobars().size());
+  EXPECT_EQ(tab1_first, tab1_manager->infobars()[0]);
+  EXPECT_EQ(tab1_second, tab1_manager->infobars()[1]);
+  EXPECT_TRUE(results.empty());
+
+  auto popup_browser =
+      CreateBrowserWindow(BrowserWindowInterface::Type::TYPE_POPUP);
+  std::unique_ptr<tabs::TabModel> detached =
+      fake_browser->tab_strip_model().DetachTabAtForInsertion(1);
+  popup_browser->tab_strip_model().AppendTab(std::move(detached),
+                                             /*foreground=*/true);
+  manager()->PrepareForActiveTabChange(&popup_browser->window());
+  popup_browser->NotifyActiveTabChanged();
+  EXPECT_EQ(0u, tab1_manager->infobars().size());
+  EXPECT_TRUE(results.empty());
+
+  manager()->Hide(higher_id);
+  manager()->Hide(lower_id);
+}
+
+TEST_F(BrowserInfoBarManagerUnitTest,
+       PrepareForActiveTabChangeHandlesReentrantHideDuringCreationOrAdd) {
+  constexpr auto custom_view_hide_id = InfoBarDelegate::TEST_INFOBAR;
+  constexpr auto observer_hide_id =
+      InfoBarDelegate::DEFAULT_BROWSER_INFOBAR_DELEGATE;
+
+  bool hide_in_custom_view = false;
+  manager()->Register(
+      InfoBarSpec::Builder(custom_view_hide_id)
+          .SetMessageText(u"Hide In Custom View")
+          .SetScope(InfoBarScope::kGlobal)
+          .SetCustomViewCallback(base::BindLambdaForTesting(
+              [&](content::WebContents*) -> std::unique_ptr<views::View> {
+                if (hide_in_custom_view) {
+                  manager()->Hide(custom_view_hide_id);
+                }
+                return nullptr;
+              }))
+          .Build());
+  manager()->Register(InfoBarSpec::Builder(observer_hide_id)
+                          .SetMessageText(u"Hide In Observer")
+                          .SetScope(InfoBarScope::kGlobal)
+                          .Build());
+
+  auto fake_browser = CreateBrowserWindow();
+  content::WebContents* tab0 = fake_browser->AddTab(/*foreground=*/true);
+  content::WebContents* tab1 = fake_browser->AddTab(/*foreground=*/false);
+  auto* tab0_manager = ContentInfoBarManager::FromWebContents(tab0);
+  auto* tab1_manager = ContentInfoBarManager::FromWebContents(tab1);
+
+  ASSERT_TRUE(manager()->ShowGlobally(custom_view_hide_id));
+  ASSERT_TRUE(manager()->ShowGlobally(observer_hide_id));
+  ASSERT_EQ(2u, tab0_manager->infobars().size());
+
+  hide_in_custom_view = true;
+  HideOnAddObserver hide_on_add(tab1_manager, manager(), observer_hide_id);
+
+  fake_browser->tab_strip_model().ActivateTabAt(1);
+  manager()->PrepareForActiveTabChange(&fake_browser->window());
+  fake_browser->NotifyActiveTabChanged();
+
+  EXPECT_EQ(0u, tab0_manager->infobars().size());
+  EXPECT_EQ(0u, tab1_manager->infobars().size());
 }
 
 }  // namespace infobars

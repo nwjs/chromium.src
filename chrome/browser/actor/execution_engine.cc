@@ -5,7 +5,6 @@
 #include "chrome/browser/actor/execution_engine.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -20,6 +19,7 @@
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
+#include "base/containers/extend.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -44,8 +44,11 @@
 #include "chrome/browser/actor/actor_metrics.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
 #include "chrome/browser/actor/actor_surface.h"
+#include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/actor_util.h"
 #include "chrome/browser/actor/enterprise_policy_checker.h"
+#include "chrome/browser/actor/javascript_dialog_interceptor.h"
 #include "chrome/browser/actor/site_policy.h"
 #include "chrome/browser/actor/tools/password_manager/attempt_login/attempt_login_tool.h"
 #include "chrome/browser/actor/tools/tool_controller.h"
@@ -60,10 +63,10 @@
 #include "chrome/browser/origin_gating/origin_gating_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_io_data.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor/action_result.h"
 #include "chrome/common/chrome_features.h"
-#include "chrome/common/webui_url_constants.h"
 #include "components/actor/core/actor_features.h"
 #include "components/actor/core/actor_metrics.h"
 #include "components/actor/core/actor_switches.h"
@@ -99,7 +102,6 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "content/public/common/url_constants.h"
 #include "net/base/schemeful_site.h"
 #include "net/http/http_response_headers.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
@@ -113,7 +115,7 @@
 #include "url/origin.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/user_interaction_observer.h"
+#include "chrome/browser/safe_browsing/interstitials/user_interaction_observer.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #endif
 
@@ -293,11 +295,7 @@ origin_gating::Decision BlockTabErrorDocument(
   return origin_gating::Decision::kNoDecision;
 }
 
-constexpr auto kNewTabPageHosts = std::to_array<std::string_view>(
-    {chrome::kChromeUINewTabHost, chrome::kChromeUINewTabPageHost,
-     chrome::kChromeUINewTabPageThirdPartyHost});
-
-// Allow HTTP/HTTPS schemes, as well as NTP hosts under the chrome:// scheme.
+// Allow HTTP/HTTPS schemes, as well as NTP origins.
 origin_gating::Decision RequireHttpsOrHttpOrNtp(
     origin_gating::GatingDecisionContext* context,
     const GateableEvent& event) {
@@ -305,8 +303,7 @@ origin_gating::Decision RequireHttpsOrHttpOrNtp(
   if (destination.SchemeIsHTTPOrHTTPS()) {
     return origin_gating::Decision::kNoDecision;
   }
-  if (destination.SchemeIs(content::kChromeUIScheme) &&
-      std::ranges::contains(kNewTabPageHosts, destination.host())) {
+  if (search::IsWebUINewTabPageOrigin(destination)) {
     return origin_gating::Decision::kNoDecision;
   }
   return origin_gating::Decision::kBlocked;
@@ -555,6 +552,48 @@ void PostTaskForActCallback(
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(std::move(callback), std::move(action_results),
                                 std::move(observation_strategy)));
+}
+
+// Merges a follow-up or subsequent stage `ActionResult` into the existing
+// result for the top-level action, preserving parent message and metadata not
+// set by the follow-up.
+void MergeActionResult(mojom::ActionResult& target,
+                       mojom::ActionResultPtr followup) {
+  target.code = followup->code;
+  target.requires_page_stabilization = target.requires_page_stabilization ||
+                                       followup->requires_page_stabilization;
+  // TODO(crbug.com/581884304): if both parent and follow-up have messages,
+  // avoid overwriting.
+  if (!IsOk(*followup) || !followup->message.empty()) {
+    target.message = std::move(followup->message);
+  }
+  if (followup->script_tool_response) {
+    target.script_tool_response = std::move(followup->script_tool_response);
+  }
+  if (followup->execution_end_time) {
+    target.execution_end_time = followup->execution_end_time;
+  }
+  target.screenshot_policy =
+      std::max(target.screenshot_policy, followup->screenshot_policy);
+  target.page_content_policy =
+      std::max(target.page_content_policy, followup->page_content_policy);
+  if (followup->attempt_login_status.has_value()) {
+    target.attempt_login_status = followup->attempt_login_status;
+  }
+}
+
+void MergeInterceptedDialogs(
+    std::vector<InterceptedJavaScriptDialog>& target,
+    std::vector<InterceptedJavaScriptDialog> followup) {
+  if (target.size() >= JavaScriptDialogInterceptor::kMaxInterceptedDialogs) {
+    return;
+  }
+  const size_t remaining =
+      JavaScriptDialogInterceptor::kMaxInterceptedDialogs - target.size();
+  if (followup.size() > remaining) {
+    followup.resize(remaining);
+  }
+  base::Extend(target, std::move(followup));
 }
 
 // When operating on an opaque site, we choose to use the precursor's origin
@@ -1500,8 +1539,7 @@ void ExecutionEngine::KickOffNextAction() {
 
   // TODO(b/467984847): ActorTask::AddTab isn't the best way to track a crashed
   // tab here. We should refactor this to be more explicit.
-  if (ActorSurface* actor_surface =
-          GetNextAction().GetActorSurfaceForValidation().Get();
+  if (ActorSurface* actor_surface = GetSurfaceForValidation(GetNextAction());
       actor_surface &&
       base::FeatureList::IsEnabled(kActorReloadCrashedTabBeforeAct)) {
     content::WebContents* contents = actor_surface->GetWebContents();
@@ -1534,8 +1572,7 @@ void ExecutionEngine::KickOffNextAction() {
 
 void ExecutionEngine::SafetyChecksForNextAction() {
   TRACE_EVENT0("actor", "ExecutionEngine::SafetyChecksForNextAction");
-  ActorSurface* actor_surface =
-      GetNextAction().GetActorSurfaceForValidation().Get();
+  ActorSurface* actor_surface = GetSurfaceForValidation(GetNextAction());
 
   if (!actor_surface) {
     journal_->Log(GURL::EmptyGURL(), task_->id(), "Act Failed",
@@ -1580,8 +1617,7 @@ void ExecutionEngine::DidFinishAsyncSafetyChecks(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!action_sequence_.empty());
 
-  ActorSurface* actor_surface =
-      GetNextAction().GetActorSurfaceForValidation().Get();
+  ActorSurface* actor_surface = GetSurfaceForValidation(GetNextAction());
   if (!actor_surface) {
     journal_->Log(GURL::EmptyGURL(), task_->id(), "Act Failed",
                   JournalDetailsBuilder()
@@ -1677,13 +1713,20 @@ void ExecutionEngine::FinishedUiPreInvoke(mojom::ActionResultPtr result) {
   // critical action under the correct pre-navigation page context.
   pre_invoke_navigation_id_ = 0;
   const ToolRequest& current_action = GetInProgressAction();
-  ActorSurface* actor_surface =
-      current_action.GetActorSurfaceForValidation().Get();
+  ActorSurface* actor_surface = GetSurfaceForValidation(current_action);
   content::WebContents* contents =
       actor_surface ? actor_surface->GetWebContents() : nullptr;
   if (contents && contents->GetPrimaryMainFrame()) {
     pre_invoke_navigation_id_ =
         contents->GetPrimaryMainFrame()->GetNavigationId();
+  }
+
+  // Discard any dialogs buffered between actions (for example while reflecting
+  // or during an earlier action that failed validation) so this action only
+  // reports dialogs fired during its own invocation.
+  if (content::WebContents* dialog_contents =
+          GetWebContentsForDialogAttachment(current_action)) {
+    JavaScriptDialogInterceptor::ClearInterceptedDialogs(*dialog_contents);
   }
 
   SetState(State::kToolInvoke);
@@ -1695,9 +1738,23 @@ void ExecutionEngine::FinishedToolInvoke(mojom::ActionResultPtr result) {
   TRACE_EVENT0("actor", "ExecutionEngine::FinishedToolInvoke");
   CHECK_EQ(state_, State::kToolInvoke, base::NotFatalUntil::M161);
 
+  // Drain dialogs intercepted during this tool invocation before any deferral
+  // so dialogs fired while waiting on the user are not attributed to the
+  // already-finished tool.
+  std::vector<InterceptedJavaScriptDialog> javascript_dialogs =
+      TakeInterceptedJavaScriptDialogs(GetInProgressAction());
+
   if (tool_invoke_complete_callback_for_testing_) {
     std::move(tool_invoke_complete_callback_for_testing_).Run();
   }
+
+  FinishToolInvokeWithDialogs(std::move(result), std::move(javascript_dialogs));
+}
+
+void ExecutionEngine::FinishToolInvokeWithDialogs(
+    mojom::ActionResultPtr result,
+    std::vector<InterceptedJavaScriptDialog> javascript_dialogs) {
+  CHECK_EQ(state_, State::kToolInvoke, base::NotFatalUntil::M161);
 
   // If the task is waiting on user input, defer returning a result for it. This
   // prevents the actor state from proceeding and also allows UI to insert an
@@ -1705,27 +1762,28 @@ void ExecutionEngine::FinishedToolInvoke(mojom::ActionResultPtr result) {
   if (base::FeatureList::IsEnabled(kGlicDeferActUntilUninterrupted) &&
       task_->GetState() == ActorTask::State::kWaitingOnUser) {
     CHECK(deferred_finish_tool_invoke_.is_null());
-    deferred_finish_tool_invoke_ =
-        base::BindOnce(&ExecutionEngine::FinishedToolInvoke,
-                       base::Unretained(this), std::move(result));
+    deferred_finish_tool_invoke_ = base::BindOnce(
+        &ExecutionEngine::FinishToolInvokeWithDialogs, base::Unretained(this),
+        std::move(result), std::move(javascript_dialogs));
     return;
   }
+
+  const ToolRequest& current_action = GetInProgressAction();
 
   // The current action errored out. Stop the chain.
   std::optional<mojom::ActionResultCode> external_tool_failure_reason;
   std::swap(external_tool_failure_reason, external_tool_failure_reason_);
   if (external_tool_failure_reason) {
     CompleteActions(MakeResult(*external_tool_failure_reason),
-                    InProgressActionIndex());
+                    InProgressActionIndex(), std::move(javascript_dialogs));
     return;
   }
 
   if (!IsOk(*result)) {
-    CompleteActions(std::move(result), InProgressActionIndex());
+    CompleteActions(std::move(result), InProgressActionIndex(),
+                    std::move(javascript_dialogs));
     return;
   }
-
-  const ToolRequest& current_action = GetInProgressAction();
 
   ActorCriticalActionLogger::MaybeLogAction(*task_, &GetProfile(),
                                             current_action, *result,
@@ -1755,14 +1813,17 @@ void ExecutionEngine::FinishedToolInvoke(mojom::ActionResultPtr result) {
         static_cast<PageContentExtractionPolicy>(result->page_content_policy));
   }
 
-  if (GetInProgressAction().IsFollowup()) {
+  if (current_action.IsFollowup()) {
     CHECK(!action_results_.empty());
     ActionResultWithLatencyInfo& action_result = action_results_.back();
-    action_result.result = std::move(result);
+    MergeActionResult(*action_result.result, std::move(result));
+    MergeInterceptedDialogs(action_result.javascript_dialogs,
+                            std::move(javascript_dialogs));
     action_result.end_time = end_time;
   } else {
     action_results_.emplace_back(action_start_time_, end_time,
-                                 std::move(result));
+                                 std::move(result), current_action.Name(),
+                                 std::move(javascript_dialogs));
   }
 
   SetState(State::kUiPostInvoke);
@@ -1793,6 +1854,13 @@ void ExecutionEngine::FinishedUiPostInvoke(mojom::ActionResultPtr result) {
 
 void ExecutionEngine::CompleteActions(mojom::ActionResultPtr result,
                                       std::optional<size_t> action_index) {
+  CompleteActions(std::move(result), action_index, /*javascript_dialogs=*/{});
+}
+
+void ExecutionEngine::CompleteActions(
+    mojom::ActionResultPtr result,
+    std::optional<size_t> action_index,
+    std::vector<InterceptedJavaScriptDialog> javascript_dialogs) {
   TRACE_EVENT0("actor", "ExecutionEngine::CompleteActions");
   CHECK(!action_sequence_.empty());
   CHECK(act_callback_);
@@ -1803,17 +1871,21 @@ void ExecutionEngine::CompleteActions(mojom::ActionResultPtr result,
     size_t result_index = GetResultIndexForAction(*action_index);
     if (action_results_.size() == result_index) {
       action_results_.emplace_back(action_start_time_, base::TimeTicks::Now(),
-                                   result->Clone());
+                                   result->Clone(),
+                                   action_sequence_[*action_index]->Name(),
+                                   std::move(javascript_dialogs));
     } else if (action_results_.size() > result_index &&
                (!IsOk(*result) ||
                 action_sequence_[*action_index]->IsFollowup())) {
       // If we already have a result for this action, and the new result is an
-      // error, overwrite it. This can happen if a tool invocation succeeds
+      // error, merge it. This can happen if a tool invocation succeeds
       // but a subsequent UI post-invoke stage fails, or for follow up tools
       // that fail.
       ActionResultWithLatencyInfo& action_result =
           action_results_[result_index];
-      action_result.result = result->Clone();
+      MergeActionResult(*action_result.result, result->Clone());
+      MergeInterceptedDialogs(action_result.javascript_dialogs,
+                              std::move(javascript_dialogs));
       action_result.end_time = base::TimeTicks::Now();
     }
   } else if (!IsOk(*result)) {
@@ -2053,6 +2125,10 @@ void ExecutionEngine::UninterruptFromTool() {
 void ExecutionEngine::EnqueueFollowupAction(
     std::unique_ptr<ToolRequest> action) {
   action->SetAsFollowup(base::PassKey<ExecutionEngine>());
+  // Follow-ups act on behalf of the in-progress action, so they inherit its
+  // observation delay behavior.
+  action->SetSkipObservationDelay(
+      GetInProgressAction().ShouldSkipObservationDelay());
   action_sequence_.insert(action_sequence_.begin() + next_action_index_,
                           std::move(action));
 }
@@ -2215,6 +2291,32 @@ size_t ExecutionEngine::InProgressActionIndex() const {
 
 const ToolRequest& ExecutionEngine::GetInProgressAction() const {
   return *action_sequence_.at(InProgressActionIndex()).get();
+}
+
+ActorSurface* ExecutionEngine::GetSurfaceForValidation(
+    const ToolRequest& request) {
+  return task_->actor_keyed_service().GetSurfaceRegistry().Get(
+      request.GetActorSurfaceForValidation());
+}
+
+content::WebContents* ExecutionEngine::GetWebContentsForDialogAttachment(
+    const ToolRequest& action) {
+  ActorSurfaceHandle surface_handle = action.GetActorSurfaceForValidation();
+  if (surface_handle.is_null()) {
+    surface_handle = task_->GetLastActuatedActorSurface();
+  }
+  return GetWebContentsIfSurfaceAlive(
+      task_->actor_keyed_service().GetSurfaceRegistry().Get(surface_handle));
+}
+
+std::vector<InterceptedJavaScriptDialog>
+ExecutionEngine::TakeInterceptedJavaScriptDialogs(const ToolRequest& action) {
+  content::WebContents* web_contents =
+      GetWebContentsForDialogAttachment(action);
+  if (!web_contents) {
+    return {};
+  }
+  return JavaScriptDialogInterceptor::TakeInterceptedDialogs(*web_contents);
 }
 
 size_t ExecutionEngine::GetResultIndexForAction(size_t action_index) const {

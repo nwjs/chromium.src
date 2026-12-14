@@ -5,7 +5,9 @@
 #include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
 
 #include "base/files/file_util.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/strings/escape.h"
@@ -37,6 +39,7 @@
 #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
 #include "chrome/browser/ui/page_info/chrome_page_info_delegate.h"
 #include "chrome/browser/ui/page_info/page_info_dialog.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/view_ids.h"
@@ -57,6 +60,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "chromeos/constants/pref_names.h"
+#include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/content_settings/core/common/features.h"
 #include "components/content_settings/core/common/pref_names.h"
@@ -77,6 +81,7 @@
 #include "components/strings/grit/components_strings.h"
 #include "components/strings/grit/privacy_sandbox_strings.h"
 #include "components/ukm/test_ukm_recorder.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/file_system_access_permission_context.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
@@ -84,10 +89,12 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/isolated_world_ids.h"
 #include "content/public/common/referrer.h"
+#include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "content/public/test/test_utils.h"
 #include "media/base/media_switches.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/cert_test_util.h"
@@ -112,7 +119,7 @@
 #include "ui/views/test/widget_test.h"
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/chrome_password_protection_service.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.h"
 #include "components/safe_browsing/content/browser/password_protection/password_protection_test_util.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
@@ -373,6 +380,24 @@ class PageInfoBubbleViewBrowserTest : public InProcessBrowserTest {
       net::EmbeddedTestServer::TYPE_HTTPS};
 };
 
+class PageInfoBubbleViewBrowserTestBFCache
+    : public PageInfoBubbleViewBrowserTest,
+      public ::testing::WithParamInterface<bool> {
+ public:
+  PageInfoBubbleViewBrowserTestBFCache() {
+    content::InitBackForwardCacheFeature(&feature_list_,
+                                         /*enable_back_forward_cache=*/
+                                         GetParam());
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PageInfoBubbleViewBrowserTestBFCache,
+                         testing::Bool());
+
 IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewBrowserTest, ShowBubble) {
   SetupSentimentServiceExpectations(/*interacted=*/false);
   OpenPageInfoBubble(browser());
@@ -399,6 +424,51 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewBrowserTest,
   closed_contents->Close();
   destroyed_waiter.Wait();
   EXPECT_FALSE(PageInfoBubbleView::IsShowing(web_contents()));
+}
+
+// Regression test for crbug.com/587263538: clicking "Site settings" posts an
+// asynchronous task while closing the tab destroys WebContents synchronously.
+// Verify that WebContents destruction synchronously closes and destroys the
+// Page Info bubble widget, cancelling pending UI tasks before WebContents
+// teardown completes.
+IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewBrowserTest,
+                       OpenSiteSettingsWhenWebContentsDestroyed) {
+  // Open a background tab so closing the active tab does not close the
+  // browser window.
+  ASSERT_TRUE(AddTabAtIndex(0, GURL("data:text/html,<p>puppies!</p>"),
+                            ui::PAGE_TRANSITION_TYPED));
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/title1.html")));
+  OpenPageInfoBubble(browser());
+  EXPECT_TRUE(PageInfoBubbleView::IsShowing(web_contents()));
+
+  auto* bubble = static_cast<PageInfoBubbleView*>(
+      PageInfoBubbleView::GetPageInfoBubbleForTesting(web_contents()));
+  ASSERT_NE(nullptr, bubble);
+  ASSERT_NE(nullptr, bubble->GetWidget());
+  base::WeakPtr<views::Widget> bubble_widget =
+      bubble->GetWidget()->GetWeakPtr();
+  views::View* site_settings_button = GetView(
+      PageInfoViewFactory::VIEW_ID_PAGE_INFO_LINK_OR_BUTTON_SITE_SETTINGS);
+  ASSERT_NE(nullptr, site_settings_button);
+
+  // Post `PageInfoMainView::HandleMoreInfoRequestAsync` before destroying the
+  // WebContents, then synchronously destroy the WebContents.
+  PerformMouseClickOnView(site_settings_button);
+  browser()->GetTabStripModel()->CloseWebContentsAt(
+      browser()->GetTabStripModel()->active_index(), TabCloseTypes::CLOSE_NONE);
+
+  // The bubble widget (and its views/delegates) must already be destroyed
+  // synchronously before `CloseWebContentsAt` returns.
+  EXPECT_FALSE(bubble_widget);
+
+  // Drain the UI thread task queue past `HandleMoreInfoRequestAsync` to ensure
+  // the cancelled task is a safe no-op and does not open a Site Settings tab.
+  base::RunLoop run_loop;
+  content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
+                                               run_loop.QuitClosure());
+  run_loop.Run();
+  EXPECT_EQ(1, browser()->GetTabStripModel()->count());
 }
 
 IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewBrowserTest, ChromeURL) {
@@ -661,6 +731,57 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewBrowserTest,
   // Expect that the bubble is still open even after a subframe navigation has
   // happened.
   EXPECT_TRUE(PageInfoBubbleView::IsShowing(web_contents()));
+}
+
+IN_PROC_BROWSER_TEST_P(PageInfoBubbleViewBrowserTestBFCache,
+                       BackForwardCacheRestoreAfterBubbleClose) {
+  // A page that can be stored in the back-forward cache: the file:// pages
+  // used by the close-on-navigate tests go to the internal bubble, not
+  // PageInfo.
+  const GURL url_a = embedded_test_server()->GetURL("/title1.html");
+  const GURL url_b = embedded_test_server()->GetURL("/title2.html");
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url_a));
+  content::RenderFrameHostWrapper rfh_a(web_contents()->GetPrimaryMainFrame());
+  OpenPageInfoBubble(browser());
+  EXPECT_EQ(PageInfoBubbleView::BUBBLE_PAGE_INFO,
+            PageInfoBubbleView::GetShownBubbleTypeForTesting(web_contents()));
+
+  // PageInfo must be destroyed while A is still in the back-forward cache, so
+  // wait for the bubble widget teardown instead of depending on its timing.
+  views::BubbleDialogDelegateView* page_info_bubble =
+      PageInfoBubbleView::GetPageInfoBubbleForTesting(web_contents());
+  ASSERT_NE(nullptr, page_info_bubble);
+  views::Widget* bubble_widget = page_info_bubble->GetWidget();
+  ASSERT_NE(nullptr, bubble_widget);
+  views::test::WidgetDestroyedWaiter bubble_destroyed_waiter(bubble_widget);
+
+  // Navigating to B closes the bubble (the primary frame already switched when
+  // PageInfo is destroyed).
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url_b));
+  bubble_destroyed_waiter.Wait();
+  EXPECT_FALSE(PageInfoBubbleView::IsShowing(web_contents()));
+
+  // PageInfo must stop observing the settings of the page it was created for,
+  // even if that page is no longer primary. Restore A and notify its settings
+  // to verify that no observer is left behind.
+  if (content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    ASSERT_FALSE(rfh_a.IsDestroyed())
+        << "A was evicted from the back-forward cache instead of stored";
+    EXPECT_EQ(content::RenderFrameHost::LifecycleState::kInBackForwardCache,
+              rfh_a->GetLifecycleState());
+
+    content::TestNavigationObserver back_observer(web_contents());
+    web_contents()->GetController().GoBack();
+    back_observer.Wait();
+    EXPECT_FALSE(rfh_a.IsDestroyed());
+    EXPECT_EQ(rfh_a.get(), web_contents()->GetPrimaryMainFrame());
+  }
+
+  auto* settings = content_settings::PageSpecificContentSettings::GetForFrame(
+      web_contents()->GetPrimaryMainFrame());
+  ASSERT_NE(nullptr, settings);
+  settings->OnContentBlocked(ContentSettingsType::NOTIFICATIONS);
 }
 
 IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewBrowserTest,

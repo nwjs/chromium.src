@@ -8,17 +8,22 @@
  * #css_wrapper_metadata_end */
 
 :host {
-  --color-searchbox-background: var(--color-sys-surface);
+  --color-searchbox-background: var(--color-new-tab-page-background);
   --loomnibox-content-width: 680px;
   --most-visited-container-inset: 0px;
+  --voice-search-dialog-height: min(
+      304px, calc(160px + (var(--transcript-lines, 1) - 1) * 24px));
   display: block;
   position: relative;
   transition: opacity 150ms ease;
+  /* Dragging the window starts on the page, so don't let the pointer select
+   * images or text before the drag begins. Text inputs stay selectable. */
+  user-select: none;
   width: 100%;
 }
 
 :host([small-loomnibox]) {
-  --loomnibox-content-width: 480px;
+  --loomnibox-content-width: 408px;
 }
 
 :host([small-font]) {
@@ -38,7 +43,7 @@
 }
 
 :host([dynamic-sizing][small-loomnibox]) {
-  --loomnibox-content-width: 480px;
+  --loomnibox-content-width: 408px;
 }
 
 :host(:not([is-active])) {
@@ -62,11 +67,12 @@ omnibox-everywhere-composebox {
   --cr-searchbox-icon-top-position: 0;
   --cr-searchbox-min-width: 100%;
 
-  --color-composebox-background: var(--color-sys-surface);
+  --color-composebox-background: var(--color-new-tab-page-background);
   --color-composebox-type-ahead: var(--color-sys-on-surface-subtle);
-  --color-composebox-type-ahead-chip: var(--color-sys-surface-container-high);
+  --color-composebox-type-ahead-chip: var(
+      --color-omnibox-composebox-chip-background);
   --color-composebox-font-light: var(--color-sys-on-surface);
-  --color-searchbox-placeholder: var(--color-composebox-type-ahead);
+  --color-searchbox-placeholder: var(--color-sys-state-disabled);
   display: block;
 }
 
@@ -87,7 +93,7 @@ omnibox-everywhere-omnibox::part(dropdown-content) {
    * to not be cut off by outer view container.
    */
   height: calc(100% - 48px);
-  min-height: var(--voice_search_minimum_height, 128px);
+  min-height: var(--voice_search_minimum_height, 160px);
   /* Shrinks each horizontal side by 24px to match dialog
    * anchor's sizing.
    */
@@ -110,20 +116,20 @@ omnibox-everywhere-omnibox::part(dropdown-content) {
   --color-composebox-submit-button-background: var(--color-sys-primary);
   --color-composebox-submit-button-icon: var(--color-sys-on-primary);
   --color-composebox-voice-search-font: var(--color-sys-on-surface);
-  --color-search-animated-glow-background: var(--color-sys-surface);
-  --cr-composebox-background-color: var(--color-sys-surface);
+  --color-search-animated-glow-background: var(--color-new-tab-page-background);
+  --cr-composebox-background-color: var(--color-new-tab-page-background);
   --cr-composebox-submit-border-radius: 100px;
   --cr-composebox-submit-height: 36px;
   --cr-composebox-submit-icon-offset: 0;
   --cr-composebox-submit-icon-size: 24px;
   --cr-composebox-submit-width: 48px;
-  background: var(--color-sys-surface);
+  background: var(--color-new-tab-page-background);
   border: none;
   border-radius: 16px;
   bottom: auto;
   box-shadow: 0 4px 20px 2px rgba(0, 0, 0, 0.25);
   font-family: inherit;
-  height: 128px;
+  height: var(--voice-search-dialog-height, 160px);
   inset-inline-start: anchor(start);
   margin: 0;
   overflow: hidden;
@@ -131,6 +137,7 @@ omnibox-everywhere-omnibox::part(dropdown-content) {
   position: absolute;
   position-anchor: --dialog-anchor;
   top: anchor(top);
+  transition: height 200ms ease-in-out;
   width: anchor-size(width);
   z-index: 1000;
 }
@@ -146,15 +153,29 @@ omnibox-everywhere-omnibox::part(dropdown-content) {
   width: 100%;
 }
 
+#voiceSearchGIcon {
+  background-image: url(//resources/cr_components/searchbox/icons/google_g_gradient.svg);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 18px 18px;
+  height: 24px;
+  inset-inline-start: 8px;
+  padding: 4px;
+  pointer-events: none;
+  position: absolute;
+  top: 8px;
+  width: 24px;
+  z-index: 5;
+}
+
 /* TODO(b/540973063): Consolidate shared voice search styles across NTP and
  * Omnibox Everywhere. */
 #voiceSearch {
-  --composebox-cancel-button-top: 10px;
-  --composebox-voice-search-top-padding: 9px;
-  --voice-bottom-actions-bottom: 12px;
-  --voice-bottom-actions-inset-inline-end: 12px;
-  --voice-search-minimum-height: 128px;
+  --composebox-voice-search-input-padding-inline-start: 42px;
+  --composebox-voice-search-input-padding-top: 12px;
   height: 100%;
+  inset: 0;
+  position: absolute;
   width: 100%;
 }
 
@@ -176,8 +197,13 @@ omnibox-everywhere-omnibox::part(dropdown-content) {
 }
 
 #voiceSearchGlow::part(full-container-overlay) {
+  bottom: 63px;
+  height: 48px;
+  inset-inline: 0;
   min-block-size: 0;
+  padding: 0;
   position: absolute;
+  top: auto;
 }
 
 #mostVisitedContainer {
@@ -264,7 +290,10 @@ omnibox-everywhere-omnibox::part(dropdown-content) {
 
 cr-most-visited {
   -webkit-app-region: drag;
-  --add-shortcut-foreground-color: var(--color-sys-on-surface);
+  --add-shortcut-background-color: var(
+      --color-new-tab-page-add-shortcut-background);
+  --add-shortcut-foreground-color: var(
+      --color-new-tab-page-add-shortcut-foreground);
   --most-visited-focus-shadow: 0 0 0 2px var(--color-sys-primary, #1a73e8);
   /* --most-visited-gap is the per-gap width between adjacent tiles inside
    * cr-most-visited (width: max-content). Pin it to the compact 5-tile-in-
@@ -281,10 +310,12 @@ cr-most-visited {
   --most-visited-icon-size: 48px;
   --most-visited-managed-icon-left: 44px;
   --most-visited-managed-icon-top: 32px;
-  --most-visited-text-color: var(--color-sys-on-surface);
+  --most-visited-text-color: var(--color-new-tab-page-most-visited-foreground);
   --most-visited-tile-size: 68px;
-  --tile-background-color: var(--color-sys-surface-variant);
-  --tile-hover-color: var(--color-sys-state-hover-on-subtle);
+  --tile-background-color: var(
+      --color-new-tab-page-most-visited-tile-background);
+  --tile-hover-color: var(
+      --color-new-tab-page-add-shortcut-background-hovered);
   align-items: center;
   display: flex;
   justify-content: center;
@@ -316,11 +347,11 @@ cr-most-visited:not([hide-title]) {
 }
 
 :host([show-voice-search-overlay_]) {
-  min-height: 128px;
+  min-height: var(--voice-search-dialog-height, 160px);
 }
 
 :host([show-voice-search-overlay_].has-permission-prompt) {
-  min-height: var(--voice_search_minimum_height, 128px);
+  min-height: var(--voice_search_minimum_height, 160px);
 }
 
 :host([show-voice-search-overlay_]) #content {
@@ -332,6 +363,7 @@ cr-most-visited:not([hide-title]) {
 #content:has([is-context-menu-open]) #mostVisitedContainer,
 #content:has([is-screenshot-menu-open]) #mostVisitedContainer,
 #content:has([is-overflow-menu-open]) #mostVisitedContainer,
+#content:has([is-lens-help-bubble-showing]) #mostVisitedContainer,
 #content:has(#composebox) #mostVisitedContainer,
 #mostVisitedContainer[hidden],
 #mostVisitedContainer:has(cr-most-visited:not([visible_])),

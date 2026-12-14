@@ -166,6 +166,8 @@ void RenderInputRouter::SetupInputRouter(float device_scale_factor) {
   StopInputEventAckTimeout();
   delegate_->RendererIsResponsive();
 
+  ClearScrollTrackingState();
+
   bool was_active = input_router_ && input_router_->IsActive();
 
   input_router_ = std::make_unique<InputRouterImpl>(
@@ -178,6 +180,28 @@ void RenderInputRouter::SetupInputRouter(float device_scale_factor) {
   if (was_active) {
     input_router_->MakeActive();
   }
+}
+
+void RenderInputRouter::ClearScrollTrackingState() {
+  // Cancel and reset `scroll_peak_gpu_mem_tracker_` before calling
+  // `StopFling()`. `StopFling()` synchronously dispatches a synthetic
+  // `kGestureScrollEnd` into `ForwardGestureEventWithLatencyInfo()`, which
+  // would otherwise destroy `scroll_peak_gpu_mem_tracker_` without canceling it
+  // when `is_currently_scrolling_viewport()` is true.
+  if (scroll_peak_gpu_mem_tracker_) {
+    scroll_peak_gpu_mem_tracker_->Cancel();
+    scroll_peak_gpu_mem_tracker_.reset();
+  }
+  // `StopFling()` must also run before clearing `is_in_gesture_scroll_` because
+  // `SendGestureEventWithLatencyInfo()` asserts that `is_in_gesture_scroll_` is
+  // true when processing the synthetic `kGestureScrollEnd` from `StopFling()`.
+  if (input_router_) {
+    input_router_->StopFling();
+  }
+  set_is_currently_scrolling_viewport(false);
+  is_in_gesture_scroll_.fill(false);
+  is_in_touchpad_gesture_fling_ = false;
+  gsb_filtered_for_paint_holding_ = false;
 }
 
 void RenderInputRouter::SetFlingScheduler(
@@ -562,7 +586,8 @@ void RenderInputRouter::ForwardGestureEventWithLatencyInfo(
   }
 
   // Delegate must be non-null, due to `IsIgnoringWebInputEvents()` test.
-  if (delegate_->PreHandleGestureEvent(gesture_event)) {
+  auto weak_this = weak_factory_.GetWeakPtr();
+  if (delegate_->PreHandleGestureEvent(gesture_event) || !weak_this) {
     return;
   }
 
@@ -586,17 +611,21 @@ void RenderInputRouter::ForwardWheelEventWithLatencyInfo(
 
 DispatchToRendererCallback RenderInputRouter::GetDispatchToRendererCallback() {
   return base::BindOnce(&RenderInputRouter::OnInputDispatchedToRendererResult,
-                        base::Unretained(this));
+                        weak_factory_.GetWeakPtr());
 }
 
 void RenderInputRouter::OnWheelEventAck(
     const input::MouseWheelEventWithLatencyInfo& wheel_event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
+  auto weak_this = weak_factory_.GetWeakPtr();
   latency_tracker_->OnInputEventAck(wheel_event.event, &wheel_event.latency,
                                     ack_result);
   delegate_->NotifyObserversOfInputEventAcks(ack_source, ack_result,
                                              wheel_event.event);
+  if (!weak_this) {
+    return;
+  }
 
   delegate_->OnWheelEventAck(wheel_event, ack_source, ack_result);
 }
@@ -605,9 +634,13 @@ void RenderInputRouter::OnTouchEventAck(
     const input::TouchEventWithLatencyInfo& event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
+  auto weak_this = weak_factory_.GetWeakPtr();
   latency_tracker_->OnInputEventAck(event.event, &event.latency, ack_result);
   delegate_->NotifyObserversOfInputEventAcks(ack_source, ack_result,
                                              event.event);
+  if (!weak_this) {
+    return;
+  }
 
   auto* input_event_router = delegate_->GetInputEventRouter();
 
@@ -631,15 +664,22 @@ void RenderInputRouter::OnGestureEventAck(
     blink::mojom::InputEventResultState ack_result) {
   TRACE_EVENT1("input", "RenderInputRouter::OnGestureEventAck", "type",
                blink::WebInputEvent::GetName(event.event.GetType()));
+  auto weak_this = weak_factory_.GetWeakPtr();
   latency_tracker_->OnInputEventAck(event.event, &event.latency, ack_result);
   delegate_->NotifyObserversOfInputEventAcks(ack_source, ack_result,
                                              event.event);
+  if (!weak_this) {
+    return;
+  }
 
   // If the TouchEmulator didn't exist when this GestureEvent was sent, we
   // shouldn't create it here.
   if (auto* touch_emulator =
           delegate_->GetTouchEmulator(/*create_if_necessary=*/false)) {
     touch_emulator->OnGestureEventAck(event.event, view_input_.get());
+    if (!weak_this) {
+      return;
+    }
   }
 
   if (view_input_) {

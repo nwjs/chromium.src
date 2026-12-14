@@ -112,6 +112,7 @@ export class TopToolbarElement extends TopToolbarElementBase {
         attribute: 'is-side-panel-rearchitecture-enabled',
       },
       webuiRoundedIconsEnabled_: {type: Boolean},
+      dogfoodFeedbackEnabled_: {type: Boolean},
       // <if expr="not is_android">
       permissionDashboardState: {type: Object},
       permissionChipDelegate_: {type: Object},
@@ -119,6 +120,7 @@ export class TopToolbarElement extends TopToolbarElementBase {
       profileAvatarUrl: {type: String},
       accountFullName: {type: String},
       accountEmail: {type: String},
+      signedInAccountCount: {type: Number},
     };
   }
 
@@ -140,6 +142,7 @@ export class TopToolbarElement extends TopToolbarElementBase {
       '';
   accessor accountFullName: string = '';
   accessor accountEmail: string = '';
+  accessor signedInAccountCount: number = 0;
   protected accessor isSidePanelRearchitectureEnabled_: boolean =
       loadTimeData.getBoolean('contextualTasksSidePanelRearchitectureEnabled');
   accessor isUserSignedIn: boolean = true;
@@ -172,6 +175,8 @@ export class TopToolbarElement extends TopToolbarElementBase {
   protected accessor webuiRoundedIconsEnabled_: boolean =
       loadTimeData.getBoolean('webuiRoundedIconsEnabled');
   private wasProfileIndicatorShown_: boolean = false;
+  protected accessor dogfoodFeedbackEnabled_: boolean =
+      loadTimeData.getBoolean('contextualTasksDogfoodFeedbackEnabled');
   private boundOnWindowBlur_: () => void = this.onWindowBlur_.bind(this);
 
   override connectedCallback() {
@@ -201,6 +206,10 @@ export class TopToolbarElement extends TopToolbarElementBase {
           (fullName: string, email: string) => {
             this.accountFullName = fullName;
             this.accountEmail = email;
+          }),
+      this.toolbarBrowserProxy_.callbackRouter.setSignedInAccountCount
+          .addListener((count: number) => {
+            this.signedInAccountCount = count;
           }),
     ];
     window.addEventListener('blur', this.boundOnWindowBlur_);
@@ -392,6 +401,9 @@ export class TopToolbarElement extends TopToolbarElementBase {
     this.toolbarBrowserProxy_.handler.moveTaskUiToNewTab();
   }
 
+  protected onDogfoodFeedbackClick_() {
+    this.toolbarBrowserProxy_.handler.openDogfoodFeedback();
+  }
 
   protected onLogoPointerdown_() {
     if (!this.isSidePanelRearchitectureEnabled_) {
@@ -404,6 +416,7 @@ export class TopToolbarElement extends TopToolbarElementBase {
     if (!this.isSidePanelRearchitectureEnabled_) {
       return;
     }
+    recordAction('ContextualTasks.WebUI.UserAction.OpenPageInfo');
     // Keyboard synthetic clicks generate PointerEvents with an empty
     // pointerType in WebUI, whereas natural pointer clicks have a valid
     // pointerType (e.g., 'mouse', 'touch', 'pen').

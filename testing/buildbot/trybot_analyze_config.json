@@ -20,6 +20,7 @@
       "build/get_landmines.py",
       "build/gn_helpers.py",
       "build/gyp_chromium",
+      "build/strict_deps_failures.gni",
       "build/toolchain/.*py",
       "build/util/lib/common/unittest_util.py",
       "DEPS",

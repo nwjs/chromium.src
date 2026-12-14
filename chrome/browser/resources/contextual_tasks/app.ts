@@ -48,9 +48,8 @@ import type {Url} from 'chrome://resources/mojo/url/mojom/url.mojom-webui.js';
 
 import {getCss} from './app.css.js';
 import {getHtml} from './app.html.js';
-import type {ComposeboxPosition, InjectedInput} from './contextual_tasks.mojom-webui.js';
-import type {BrowserProxy} from './contextual_tasks_browser_proxy.js';
-import {BrowserProxyImpl} from './contextual_tasks_browser_proxy.js';
+import {browserProxyFactory} from './contextual_tasks.mojom-webui.js';
+import type {BrowserProxy, ComposeboxPosition, InjectedInput} from './contextual_tasks.mojom-webui.js';
 import type {ToolbarBrowserProxy} from './contextual_tasks_toolbar_browser_proxy.js';
 import {ToolbarBrowserProxyImpl} from './contextual_tasks_toolbar_browser_proxy.js';
 import {PostMessageHandler} from './post_message_handler.js';
@@ -228,8 +227,10 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       },
       isAiPage_: {type: Boolean, reflect: true},
       isUserSignedIn_: {type: Boolean},
+      // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
       isLensOverlayShowing_: {type: Boolean},
       isOverlayOpenForAimVisualSearch_: {type: Boolean},
+      // </if>
       isGhostLoaderVisible_: {type: Boolean, reflect: true},
       isErrorDialogVisible_: {type: Boolean},
       enableNativeZeroStateSuggestions_: {
@@ -244,9 +245,11 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         type: Boolean,
         reflect: true,
       },
+      // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
       isInputLocked_: {
         type: Boolean,
       },
+      // </if>
       isLoadingZeroStateFromResults_: {
         type: Boolean,
         reflect: true,
@@ -258,15 +261,21 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       friendlyZeroStateTitle: {type: String},
       friendlyZeroStateSubtitle: {type: String},
       occluders_: {type: Array},
+      // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
       showOnboardingTooltip_: {type: Boolean},
+      // </if>
+      // <if expr="not is_android">
       askGTooltipTarget_: {type: Object},
       composeboxElement_: {type: Object},
+      // </if>
       energyEffectEnabled_: {
         type: Boolean,
         reflect: true,
       },
+      // <if expr="not is_android">
       showSmartTabSharingTryItIph_: {type: Boolean},
       showSmartTabSharingDefaultOnIph_: {type: Boolean},
+      // </if>
       composeboxHovered_: {
         type: Boolean,
         reflect: true,
@@ -291,13 +300,16 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
 
   protected accessor energyEffectEnabled_: boolean =
       loadTimeData.getBoolean('energyEffectEnabled');
+  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
   protected accessor showOnboardingTooltip_: boolean =
       loadTimeData.getBoolean('showOnboardingTooltip');
+  // </if>
+  // <if expr="not is_android">
   protected accessor askGTooltipTarget_: Element|null = null;
   protected accessor composeboxElement_: Element|null = null;
-
   protected accessor showSmartTabSharingTryItIph_: boolean = false;
   protected accessor showSmartTabSharingDefaultOnIph_: boolean = false;
+  // </if>
   protected accessor onboardingTooltipShowing_: boolean = false;
   protected accessor userName_: string =
       loadTimeData.getString('friendlyZeroStateGaiaName');
@@ -305,7 +317,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       loadTimeData.getString('friendlyZeroStateTitleBeforeName');
   protected accessor friendlyZeroStateTitleAfterName_: string =
       loadTimeData.getString('friendlyZeroStateTitleAfterName');
-  private browserProxy_: BrowserProxy = BrowserProxyImpl.getInstance();
+  private browserProxy_: BrowserProxy = browserProxyFactory.getInstance();
   private toolbarBrowserProxy_: ToolbarBrowserProxy =
       ToolbarBrowserProxyImpl.getInstance();
   private toolbarListenerIds_: number[] = [];
@@ -336,12 +348,14 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       loadTimeData.getBoolean('isSignedIn');
   protected accessor isAimEligible_: boolean =
       loadTimeData.getBoolean('isAimEligible');
+  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
   protected accessor isLensOverlayShowing_: boolean = false;
   protected accessor isOverlayOpenForAimVisualSearch_: boolean = false;
+  // </if>
   // Indicates if in tab mode. Most start in a tab.
   protected accessor isShownInTab_: boolean =
       loadTimeData.getBoolean('isShownInTab');
-  protected accessor entryPoint_: string = loadTimeData.getString('entryPoint');
+  private accessor entryPoint_: string = loadTimeData.getString('entryPoint');
   protected accessor darkMode_: boolean = loadTimeData.getBoolean('darkMode');
   protected accessor isErrorDialogVisible_: boolean = false;
   private pendingUrl_: string = '';
@@ -352,28 +366,33 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
 
   protected accessor isErrorPageVisible_: boolean = false;
   // Whether no queries have been submitted in the current AIM thread. This
-  // can be undefined on initial load to prevent the composebox from flashing
-  // briefly before the zero state is rendered.
-  protected accessor isZeroState_: boolean =
-      loadTimeData.getBoolean('isZeroState');
+  // is undefined on initial load if the browser doesn't know the state yet, to
+  // prevent the composebox from flashing briefly before the zero state is
+  // rendered.
+  protected accessor isZeroState_: boolean|undefined =
+      loadTimeData.getBoolean('isZeroStateKnownOnInit') ?
+      loadTimeData.getBoolean('isZeroState') :
+      undefined;
   protected accessor enableNativeZeroStateSuggestions_: boolean =
       loadTimeData.getBoolean('enableNativeZeroStateSuggestions');
   protected accessor inNlm_: boolean = false;
   protected accessor isGhostLoaderVisible_: boolean =
       loadTimeData.getBoolean('isGhostLoaderVisible');
+  // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
   protected accessor isInputLocked_: boolean = false;
+  // </if>
   protected accessor isLoadingZeroStateFromResults_: boolean = false;
   // The bounds of the composebox that are forced by the embedded page. These
   // bounds are relative to the <webview> and not the viewport.
-  protected accessor forcedComposeboxBounds_: Rect|null = null;
+  private accessor forcedComposeboxBounds_: Rect|null = null;
   // A list of occluders that are currently visible to the user. An occluder is
   // any element that is currently visible to the user that may be intersecting
   // and rendering over the composebox. This is a dynamic list send from the
   // embedded page, which allows the client to keep track and know which parts
   // of the composebox are not visible to the user, and therefore not clickable.
-  protected accessor occluders_: Rect[]|null = null;
+  private accessor occluders_: Rect[]|null = null;
   protected accessor composeboxHovered_: boolean = false;
-  protected accessor guestWidth_: number = 0;
+  private accessor guestWidth_: number = 0;
 
   protected accessor friendlyZeroStateSubtitle: string =
       loadTimeData.getString('friendlyZeroStateSubtitle');
@@ -561,9 +580,10 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         // If we just changed to zero state, that means
         // it is a new thread or new AIM page. Otherwise,
         // we are not in zero state anymore, or not in an AIM URL. In
-        // both thread/AIM cases for zero state, we clear input.
+        // both thread/AIM cases we clear input when entering zero state,
+        // but keep it (e.g. pre-staged image context) when already there.
         if (isZeroState) {
-          this.forceComposeboxFocus();
+          this.forceComposeboxFocus(/*clearInput=*/ !wasZeroState);
           // Reset the forced composebox bounds since the zero state position
           if (!this.shouldSetForceComposeboxBounds_()) {
             this.forcedComposeboxBounds_ = null;
@@ -573,12 +593,14 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       callbackRouter.setInNlm.addListener((inNlm: boolean) => {
         this.inNlm_ = inNlm;
       }),
+      // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
       callbackRouter.onLensOverlayStateChanged.addListener(
           (isOverlayShowing, isOverlayOpenForAimVisualSearch) => {
             this.isLensOverlayShowing_ = isOverlayShowing;
             this.isOverlayOpenForAimVisualSearch_ =
                 isOverlayOpenForAimVisualSearch;
           }),
+      // </if>
       callbackRouter.showErrorPage.addListener(() => {
         this.isErrorPageVisible_ = true;
       }),
@@ -592,18 +614,22 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       callbackRouter.updateComposeboxPosition.addListener(
           this.onUpdateComposeboxPosition_.bind(this),
           ),
+      // <if expr="not is_android or enable_webui_contextual_tasks_composebox">
       callbackRouter.lockInput.addListener(() => {
         this.isInputLocked_ = true;
       }),
       callbackRouter.unlockInput.addListener(() => {
         this.isInputLocked_ = false;
       }),
+      // </if>
+      // <if expr="not is_android">
       callbackRouter.showSmartTabSharingTryItIph.addListener(() => {
         this.showSmartTabSharingTryItIph_ = true;
       }),
       callbackRouter.showSmartTabSharingDefaultOnIph.addListener(() => {
         this.showSmartTabSharingDefaultOnIph_ = true;
       }),
+      // </if>
     ];
 
     this.toolbarListenerIds_ = [
@@ -678,7 +704,8 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         // and focus the composebox.
         if (this.isZeroState_ && this.isShownInTab_) {
           this.playZeroStateAnimations_();
-          this.forceComposeboxFocus();
+          this.forceComposeboxFocus(
+              /*clearInput=*/ this.isLoadingZeroStateFromResults_);
         }
       }
     });
@@ -756,10 +783,10 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     // it now!
     if (this.isZeroState_ && this.isDomContentLoaded_ && this.isShownInTab_) {
       this.playZeroStateAnimations_();
-      this.forceComposeboxFocus();
+      this.forceComposeboxFocus(/*clearInput=*/ false);
     } else if (this.isZeroState_ && !this.isShownInTab_) {
       this.playZeroStateAnimations_();
-      this.forceComposeboxFocus();
+      this.forceComposeboxFocus(/*clearInput=*/ false);
     }
 
     // The thread URL is considered pending (not loaded immediately in the
@@ -783,7 +810,9 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   }
 
   override firstUpdated() {
+    // <if expr="not is_android">
     this.composeboxElement_ = this.composebox_;
+    // </if>
     this.postMessageHandler_ =
         new PostMessageHandler(this.$.threadFrame, this.browserProxy_);
 
@@ -929,7 +958,9 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
         !!composeboxContainer && !!crComposebox && !isComposeboxHidden;
 
     if (!isComposeboxAvailable) {
+      // <if expr="not is_android">
       this.askGTooltipTarget_ = null;
+      // </if>
       if (onboardingTooltip) {
         onboardingTooltip.updateTooltipVisibility(false, null);
         this.onboardingTooltipShowing_ = false;
@@ -1383,8 +1414,12 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   }
 
   // Helper to focus the composebox, even if it is transitioning from hidden.
-  private forceComposeboxFocus() {
-    this.composebox_?.clearInputAndFocus();
+  private forceComposeboxFocus(clearInput: boolean = true) {
+    if (clearInput) {
+      this.composebox_?.clearInputAndFocus();
+    } else {
+      this.composebox_?.focus();
+    }
     this.updateComplete.then(() => {
       this.composebox_?.tryFocus();
     });
@@ -1977,6 +2012,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     }
   }
 
+  // <if expr="not is_android">
   protected onStsTryItDismiss_() {
     this.hideStsTryItPromo_();
     this.browserProxy_.handler.notifySmartTabSharingTryItIphResult(false);
@@ -1985,12 +2021,10 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   protected onStsTryItAccept_() {
     this.hideStsTryItPromo_();
     this.browserProxy_.handler.notifySmartTabSharingTryItIphResult(true);
-    // <if expr="not is_android">
     const menu = this.getContextualActionMenu();
     if (menu) {
       menu.setSmartTabSharingToggle(true);
     }
-    // </if>
   }
 
   private hideStsTryItPromo_() {
@@ -2005,17 +2039,16 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
   protected onStsDefaultOnAccept_() {
     this.hideStsDefaultOnPromo_();
     this.browserProxy_.handler.notifySmartTabSharingDefaultOnIphResult(true);
-    // <if expr="not is_android">
     const menu = this.getContextualActionMenu();
     if (menu) {
       menu.setSmartTabSharingToggle(true);
     }
-    // </if>
   }
 
   private hideStsDefaultOnPromo_() {
     this.showSmartTabSharingDefaultOnIph_ = false;
   }
+  // </if>
 }
 
 declare global {

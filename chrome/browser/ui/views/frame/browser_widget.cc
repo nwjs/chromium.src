@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/user_metrics.h"
 #include "build/build_config.h"
@@ -63,10 +64,10 @@
 
 #if BUILDFLAG(IS_LINUX)
 #include "ui/linux/linux_ui.h"
+#include "ui/views/views_features.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
-#include "base/feature_list.h"
 #include "content/public/browser/desktop_capture_pip_utils.h"
 #include "media/base/media_switches.h"
 #include "media/capture/capture_switches.h"
@@ -236,10 +237,22 @@ bool BrowserWidget::InitBrowserWidget() {
     }
   }
 
+#if BUILDFLAG(IS_LINUX)
+  // Pre-select the Linux native theme before `Init()` so initial view
+  // attachment uses the final `NativeTheme`.
+  if (base::FeatureList::IsEnabled(
+          views::features::kSkipRedundantSetNativeThemeUpdate)) {
+    SelectNativeTheme();
+  }
+#endif
+
   Init(std::move(params));
 
 #if BUILDFLAG(IS_LINUX)
-  SelectNativeTheme();
+  if (!base::FeatureList::IsEnabled(
+          views::features::kSkipRedundantSetNativeThemeUpdate)) {
+    SelectNativeTheme();
+  }
 #else
   SetNativeTheme(ui::NativeTheme::GetInstanceForNativeUi());
 #endif
@@ -295,8 +308,15 @@ bool BrowserWidget::HandleKeyboardEvent(
 }
 
 void BrowserWidget::UserChangedTheme(BrowserThemeChangeType theme_change_type) {
-  if (base::FeatureList::IsEnabled(features::kThemeChangeOptimization)) {
+  if (base::FeatureList::IsEnabled(features::kThemeChangeOptimization) &&
+      theme_change_type != BrowserThemeChangeType::kNativeTheme) {
+    // Force ThemeChanged() to run for browser/webapp theme updates because
+    // custom ThemeProvider image/tint assets may change without changing
+    // ColorProviderKey.
     ResetLastColorProviderKey();
+    for (views::Widget* widget : GetAllOwnedWidgets(GetNativeView())) {
+      widget->ResetLastColorProviderKey();
+    }
   }
 
   // kWebAppTheme is triggered by web apps and will only change colors, not the
@@ -503,6 +523,15 @@ void BrowserWidget::SetTabDragKind(TabDragKind tab_drag_kind) {
   }
 
   tab_drag_kind_ = tab_drag_kind;
+
+  if (was_dragging_any != is_dragging_any) {
+    tab_dragging_status_changed_callbacks_.Notify(is_dragging_any);
+  }
+}
+
+base::CallbackListSubscription BrowserWidget::RegisterTabDraggingStatusChanged(
+    TabDraggingStatusChangedCallback callback) {
+  return tab_dragging_status_changed_callbacks_.Add(std::move(callback));
 }
 
 void BrowserWidget::OnNativeThemeUpdated(ui::NativeTheme* observed_theme) {
@@ -510,9 +539,12 @@ void BrowserWidget::OnNativeThemeUpdated(ui::NativeTheme* observed_theme) {
 }
 
 ui::ColorProviderKey BrowserWidget::GetColorProviderKey() const {
-  auto key = Widget::GetColorProviderKey();
+  // Pass nullptr for `custom_theme` since `key.custom_theme` is populated
+  // below via `GetCustomTheme()`.
+  ui::ColorProviderKey key = GetNativeTheme()->GetColorProviderKey(nullptr);
 
-  Profile* profile = browser_view_->browser()->GetProfile();
+  BrowserWindowInterface* const browser = browser_view_->browser();
+  Profile* const profile = browser->GetProfile();
   const auto* theme_service = ThemeServiceFactory::GetForProfile(profile);
   CHECK(theme_service);
 
@@ -530,15 +562,15 @@ ui::ColorProviderKey BrowserWidget::GetColorProviderKey() const {
   }
 
   // Apply BrowserWidget overrides:
-  if (auto* app_controller =
-          web_app::AppBrowserController::From(browser_view_->browser())) {
+  auto* app_controller = web_app::AppBrowserController::From(browser);
+  if (app_controller) {
     key.app_controller = app_controller;
     key.app_background_color = app_controller->GetBackgroundColor();
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
   // ChromeOS SystemWebApps use the OS theme all the time.
-  if (web_app::GetSystemWebAppType(browser_view_->browser()).has_value()) {
+  if (app_controller && app_controller->system_app()) {
     return key;
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -576,7 +608,7 @@ void BrowserWidget::SelectNativeTheme() {
   // the developer-provided theme color for a better experience. Context:
   // https://crbug.com/40771982.
   const auto* linux_ui_theme =
-      ui::LinuxUiTheme::GetForWindow(GetNativeWindow());
+      ui::LinuxUiTheme::GetForProfile(browser_view_->GetProfile());
   SetNativeTheme(linux_ui_theme &&
                          !browser_view_->AppUsesWindowControlsOverlay()
                      ? linux_ui_theme->GetNativeTheme()

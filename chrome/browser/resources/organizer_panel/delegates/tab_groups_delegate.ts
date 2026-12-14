@@ -4,6 +4,7 @@
 
 import '//resources/cr_elements/cr_icon/cr_icon.js';
 import '/tab_group_shared/tab_group_dot.js';
+import '../icons.html.js';
 import '../organizer_list_section_item.js';
 
 import {CrUrlListItemSize} from '//resources/cr_elements/cr_url_list_item/cr_url_list_item.js';
@@ -13,7 +14,8 @@ import type {TemplateResult} from '//resources/lit/v3_0/lit.rollup.js';
 import {html} from '//resources/lit/v3_0/lit.rollup.js';
 import {TabGroupDotSize} from '/tab_group_shared/tab_group_dot.js';
 
-import type {OrganizerListSectionClient, OrganizerListSectionDelegate} from '../organizer_list_section_delegate.js';
+import type {OrganizerAction, OrganizerListSectionClient, OrganizerListSectionDelegate, OrganizerSection} from '../organizer_list_section_delegate.js';
+import {OrganizerPanelCloseAction, setCloseAction} from '../organizer_list_section_delegate.js';
 import type {OrganizerListSectionItem} from '../organizer_list_section_item.js';
 import type {BrowserProxy as OrganizerPanelBrowserProxy} from '../organizer_panel.mojom-webui.js';
 import {browserProxyFactory as organizerPanelBrowserProxyFactory} from '../organizer_panel.mojom-webui.js';
@@ -52,6 +54,10 @@ export class TabGroupsDelegate implements
     return loadTimeData.getString('tabGroups');
   }
 
+  getHistogramSectionName(): OrganizerSection {
+    return 'TabGroups';
+  }
+
   async getItems(): Promise<Array<OrganizerListSectionItem<TabGroup>>> {
     const {tabGroups} = await this.browserProxy_.handler.getTabGroups();
     this.tabGroups_ = tabGroups;
@@ -62,7 +68,7 @@ export class TabGroupsDelegate implements
     const item: OrganizerListSectionItem<unknown> = {
       title: [loadTimeData.getString('createTabGroup')],
       prefixIcon: {
-        element: html`<cr-icon icon="cr:add"
+        element: html`<cr-icon icon="organizer-panel:library-add"
             style="--iron-icon-height: 20px; --iron-icon-width: 20px;">
         </cr-icon>`,
       },
@@ -80,19 +86,28 @@ export class TabGroupsDelegate implements
   }
 
   private onCreateTabGroupClick_() {
+    chrome.metricsPrivate?.recordUserAction?.('OrganizerPanel.CreateTabGroup');
+    setCloseAction(OrganizerPanelCloseAction.CREATE_TAB_GROUP);
     this.organizerPanelBrowserProxy_.handler.closePanel();
     this.browserProxy_.handler.createNewTabGroup();
   }
 
   onItemClick(item: OrganizerListSectionItem<TabGroup>) {
+    chrome.metricsPrivate?.recordUserAction?.('OrganizerPanel.OpenTabGroup');
+    setCloseAction(OrganizerPanelCloseAction.OPEN_TAB_GROUP);
     const data = item.data;
     assert(data);
     this.browserProxy_.handler.openTabGroup(data.id);
   }
 
+  getItemClickAction(): OrganizerAction {
+    return 'OpenTabGroup';
+  }
+
   async onItemActionButtonClicked(
       item: OrganizerListSectionItem<TabGroup>, buttonElement: HTMLElement) {
     assert(item.data);
+    setCloseAction(OrganizerPanelCloseAction.OPEN_TAB_GROUP_MENU);
     const rect = buttonElement.getBoundingClientRect();
     await this.browserProxy_.handler.showContextMenu(item.data.id, {
       x: Math.round(rect.x),
@@ -105,6 +120,7 @@ export class TabGroupsDelegate implements
   async onItemContextMenuClicked(
       item: OrganizerListSectionItem<TabGroup>, x: number, y: number) {
     assert(item.data);
+    setCloseAction(OrganizerPanelCloseAction.OPEN_TAB_GROUP_MENU);
     await this.browserProxy_.handler.showContextMenu(item.data.id, {
       x: Math.round(x),
       y: Math.round(y),
@@ -141,10 +157,19 @@ export class TabGroupsDelegate implements
 
   private tabGroupToSectionItem_(group: TabGroup):
       OrganizerListSectionItem<TabGroup> {
+    const hasTitle = Boolean(group.title.trim());
+    const stateText = group.isOpen ? loadTimeData.getString('openTabGroup') :
+                                     loadTimeData.getString('savedTabGroup');
     return {
       title: [group.title],
+      ariaLabel: hasTitle ? undefined : [stateText],
       description: group.lastActiveElapsedText ?
           [{text: group.lastActiveElapsedText, matchable: false}] :
+          undefined,
+      ariaDescription: hasTitle ?
+          (group.lastActiveElapsedText ?
+               [stateText, group.lastActiveElapsedText] :
+               [stateText]) :
           undefined,
       prefixIcon: {
         element: html`<tab-group-dot .color="${group.color}"
@@ -153,7 +178,9 @@ export class TabGroupsDelegate implements
       },
       hoveredActionButton: {
         icon: 'cr:more-vert',
-        ariaLabel: loadTimeData.getString('tabGroupMoreOptions'),
+        ariaLabel: hasTitle ? loadTimeData.getStringF(
+                                  'tabGroupMoreOptionsWithTitle', group.title) :
+                              loadTimeData.getString('tabGroupMoreOptions'),
         tooltip: loadTimeData.getString('options'),
       },
       data: group,

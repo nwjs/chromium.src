@@ -29,6 +29,7 @@
 #include "chrome/browser/contextual_cueing/prefs.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/page_content_annotations/page_content_annotations_service_factory.h"
@@ -42,13 +43,14 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/contextual_cueing/contextual_cueing_enums.h"
 #include "components/contextual_cueing/contextual_cueing_utils.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/google/core/common/google_util.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/feature_registry/feature_registration.h"
@@ -64,6 +66,7 @@
 #include "components/signin/public/identity_manager/account_info.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_service_utils.h"
 #include "components/sync/service/sync_user_settings.h"
@@ -189,6 +192,9 @@ ContextualCueingController::ContextualCueingController(tabs::TabInterface* tab)
       favicon_service_(FaviconServiceFactory::GetForProfile(
           tab_->GetProfile(),
           ServiceAccessType::EXPLICIT_ACCESS)),
+      history_service_(HistoryServiceFactory::GetForProfile(
+          tab_->GetProfile(),
+          ServiceAccessType::EXPLICIT_ACCESS)),
       scoped_unowned_user_data_(tab_->GetUnownedUserDataHost(), *this) {
 #if !BUILDFLAG(IS_ANDROID)
   page_action_observer_ = std::make_unique<ContextualCueingPageActionObserver>(
@@ -197,9 +203,11 @@ ContextualCueingController::ContextualCueingController(tabs::TabInterface* tab)
       base::BindRepeating(&ContextualCueingController::OnCueFormFactorHidden,
                           weak_ptr_factory_.GetWeakPtr()));
 #endif
-  if (page_content_annotations_service_) {
-    page_content_annotations_service_->AddObserver(
-        page_content_annotations::AnnotationType::kCategoryClassifier, this);
+  if (!base::FeatureList::IsEnabled(kContextualCueingV2MultiSource)) {
+    if (sync_service_) {
+      sync_service_observation_.Observe(sync_service_);
+    }
+    UpdateCategoryClassifierObservation();
   }
   tab_subscriptions_.push_back(tab_->RegisterDidActivate(
       base::BindRepeating(&ContextualCueingController::OnTabActivated,
@@ -213,7 +221,7 @@ ContextualCueingController::ContextualCueingController(tabs::TabInterface* tab)
 }
 
 ContextualCueingController::~ContextualCueingController() {
-  if (page_content_annotations_service_) {
+  if (is_observing_category_classifier_ && page_content_annotations_service_) {
     page_content_annotations_service_->RemoveObserver(
         page_content_annotations::AnnotationType::kCategoryClassifier, this);
   }
@@ -274,6 +282,42 @@ void ContextualCueingController::OnPageContentAnnotated(
     return;
   }
   RunGlicSingleSourcePath(visit, result);
+}
+
+void ContextualCueingController::OnStateChanged(syncer::SyncService* sync) {
+  UpdateCategoryClassifierObservation();
+}
+
+void ContextualCueingController::OnSyncShutdown(syncer::SyncService* sync) {
+  sync_service_observation_.Reset();
+  sync_service_ = nullptr;
+  UpdateCategoryClassifierObservation();
+}
+
+void ContextualCueingController::UpdateCategoryClassifierObservation() {
+  if (!page_content_annotations_service_) {
+    return;
+  }
+  const bool should_observe =
+      !base::FeatureList::IsEnabled(kContextualCueingV2MultiSource) &&
+      IsHistorySyncEnabled();
+  if (should_observe == is_observing_category_classifier_) {
+    return;
+  }
+  is_observing_category_classifier_ = should_observe;
+  if (should_observe) {
+    page_content_annotations_service_->AddObserver(
+        page_content_annotations::AnnotationType::kCategoryClassifier, this);
+  } else {
+    page_content_annotations_service_->RemoveObserver(
+        page_content_annotations::AnnotationType::kCategoryClassifier, this);
+  }
+}
+
+bool ContextualCueingController::IsHistorySyncEnabled() const {
+  return sync_service_ &&
+         sync_service_->GetUserSettings()->GetSelectedTypes().Has(
+             syncer::UserSelectableType::kHistory);
 }
 
 void ContextualCueingController::RunGlicSingleSourcePath(
@@ -439,6 +483,15 @@ void ContextualCueingController::ObserveTabList() {
 }
 
 void ContextualCueingController::EvaluateCues() {
+  EvaluateCuesImpl(/*only_type=*/std::nullopt);
+}
+
+void ContextualCueingController::EvaluateCueForTarget(CueTargetType type) {
+  EvaluateCuesImpl(type);
+}
+
+void ContextualCueingController::EvaluateCuesImpl(
+    std::optional<CueTargetType> only_type) {
   if (!base::FeatureList::IsEnabled(kContextualCueingV2MultiSource)) {
     return;
   }
@@ -491,6 +544,9 @@ void ContextualCueingController::EvaluateCues() {
   // Collect non-backed-off targets that support this intrusiveness level.
   std::vector<CueTargetType> candidates;
   for (const auto& [type, target] : cue_targets_) {
+    if (only_type && type != *only_type) {
+      continue;
+    }
     if (!target->IsEligible()) {
       CUEING_LOG(base::StringPrintf("target %s not eligible", GetName(type)));
       continue;
@@ -659,6 +715,9 @@ void ContextualCueingController::OnContentGenerated(
   if (!target) {
     return;
   }
+  if (IsAllowedToShowCue() != ContextualCueingDecision::kUnspecified) {
+    return;
+  }
   ShowCue(type, intrusiveness, *target, *cue, {});
 }
 
@@ -670,9 +729,7 @@ void ContextualCueingController::InitiateModelExecutionRequest(
   tab_favicons_.clear();
   FetchFavicon(tab_, active_web_contents);
 
-  if (!sync_service_ ||
-      !sync_service_->GetUserSettings()->GetSelectedTypes().Has(
-          syncer::UserSelectableType::kHistory)) {
+  if (!IsHistorySyncEnabled()) {
     CUEING_LOG("History sync is off.");
     RecordContextualCueingDecision(ContextualCueingDecision::kHistorySyncOff);
     return;
@@ -697,6 +754,62 @@ void ContextualCueingController::InitiateModelExecutionRequest(
       active_web_contents->GetLastCommittedURL().spec());
   request.mutable_active_tab_page_context()->set_title(
       base::UTF16ToUTF8(active_web_contents->GetTitle()));
+
+  // Restrict the MES request to only the winning target's surface.
+  CueTarget* winner = GetTarget(winning_target_type);
+  if (winner &&
+      winner->GetSurface() !=
+          optimization_guide::proto::CONTEXTUAL_CUEING_SURFACE_UNSPECIFIED) {
+    request.add_supported_surfaces(winner->GetSurface());
+  } else if (!base::FeatureList::IsEnabled(kContextualCueingV2MultiSource)) {
+    auto eligible_cue_surfaces = GetEligibleCueSurfaces();
+    *request.mutable_supported_surfaces() = {eligible_cue_surfaces.begin(),
+                                             eligible_cue_surfaces.end()};
+  }
+
+  optimization_guide::proto::Tab active_tab =
+      GetTabProtoFromWebContents(active_web_contents);
+  const int max_historical_tabs = kMaxNumHistoricalTabs.Get();
+  if (history_service_ && max_historical_tabs > 0) {
+    history::QueryOptions options;
+    options.begin_time = base::Time::Now() - kHistoricalTabsTimeWindow.Get();
+    options.duplicate_policy = history::QueryOptions::REMOVE_ALL_DUPLICATES;
+    options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
+    // Only include visits originating from the local device (stored with an
+    // empty `originator_cache_guid`) that are known to sync.
+    options.restrict_to_synced_urls = true;
+    options.client_ids = {""};
+    // Buffer the query limit to account for deduplication against the active
+    // tab, background tabs, and duplicate URL visits.
+    options.max_count =
+        max_historical_tabs * 2 + kMaxNumBackgroundTabs.Get() + 1;
+    history_service_->QueryHistory(
+        std::u16string(), options,
+        base::BindOnce(&ContextualCueingController::OnHistoryQueryComplete,
+                       weak_ptr_factory_.GetWeakPtr(), std::move(active_tab),
+                       std::move(request)),
+        &cancelable_task_tracker_);
+    return;
+  }
+
+  OnHistoryQueryComplete(std::move(active_tab), std::move(request),
+                         history::QueryResults());
+}
+
+void ContextualCueingController::OnHistoryQueryComplete(
+    optimization_guide::proto::Tab active_tab,
+    optimization_guide::proto::ContextualCueingRequest request,
+    history::QueryResults results) {
+  if (!tab_->GetContents() ||
+      !AreTabsEqual(active_tab,
+                    GetTabProtoFromWebContents(tab_->GetContents()))) {
+    CUEING_LOG(
+        "History query returned but tab for generated cue is no longer on the "
+        "requested page.");
+    OnShowCueFailed(
+        ContextualCueingDecision::kNoLongerActiveTabAfterModelExecution);
+    return;
+  }
 
   struct BackgroundTabInfo {
     base::Time last_active_time;
@@ -740,21 +853,40 @@ void ContextualCueingController::InitiateModelExecutionRequest(
   }
   CUEING_LOG(base::StringPrintf("Requesting %d background tabs.",
                                 request.background_tabs_size()));
-
-  // Restrict the MES request to only the winning target's surface.
-  CueTarget* winner = GetTarget(winning_target_type);
-  if (winner &&
-      winner->GetSurface() !=
-          optimization_guide::proto::CONTEXTUAL_CUEING_SURFACE_UNSPECIFIED) {
-    request.add_supported_surfaces(winner->GetSurface());
-  } else if (!base::FeatureList::IsEnabled(kContextualCueingV2MultiSource)) {
-    auto eligible_cue_surfaces = GetEligibleCueSurfaces();
-    *request.mutable_supported_surfaces() = {eligible_cue_surfaces.begin(),
-                                             eligible_cue_surfaces.end()};
-  }
-
   LOCAL_HISTOGRAM_COUNTS_100("ContextualCueing.V2.NumRequestedBackgroundTabs",
                              request.background_tabs_size());
+
+  const int max_historical_tabs = kMaxNumHistoricalTabs.Get();
+  if (!results.empty() && max_historical_tabs > 0) {
+    absl::flat_hash_set<std::string> seen_urls;
+    seen_urls.insert(
+        GURL(request.active_tab_page_context().url()).GetWithoutRef().spec());
+    for (const auto& bg_tab : request.background_tabs()) {
+      seen_urls.insert(GURL(bg_tab.url()).GetWithoutRef().spec());
+    }
+
+    for (const auto& visit : results) {
+      if (request.historical_tabs_size() >= max_historical_tabs) {
+        break;
+      }
+      if (!visit.url().is_valid() || !visit.url().SchemeIsHTTPOrHTTPS()) {
+        continue;
+      }
+      if (!seen_urls.insert(visit.url().GetWithoutRef().spec()).second) {
+        continue;
+      }
+      auto* historical_tab = request.add_historical_tabs();
+      historical_tab->set_url(visit.url().spec());
+      historical_tab->set_title(base::UTF16ToUTF8(visit.title()));
+    }
+  }
+  CUEING_LOG(base::StringPrintf("Requesting %d historical tabs.",
+                                request.historical_tabs_size()));
+  LOCAL_HISTOGRAM_COUNTS_100("ContextualCueing.V2.NumRequestedHistoricalTabs",
+                             request.historical_tabs_size());
+
+  std::vector<optimization_guide::proto::Tab> requested_background_tabs(
+      request.background_tabs().begin(), request.background_tabs().end());
   optimization_guide_keyed_service_->ExecuteModel(
       optimization_guide::ModelBasedCapabilityKey::kContextualCueing, request,
       {.service_type =
@@ -763,11 +895,8 @@ void ContextualCueingController::InitiateModelExecutionRequest(
                : optimization_guide::ModelExecutionServiceType::kDefault},
       base::BindOnce(
           &ContextualCueingController::OnModelExecutionResponseReceived,
-          weak_ptr_factory_.GetWeakPtr(),
-          GetTabProtoFromWebContents(active_web_contents),
-          std::vector<optimization_guide::proto::Tab>(
-              request.background_tabs().begin(),
-              request.background_tabs().end())));
+          weak_ptr_factory_.GetWeakPtr(), std::move(active_tab),
+          std::move(requested_background_tabs)));
 }
 
 void ContextualCueingController::FetchFavicon(
@@ -853,9 +982,7 @@ void ContextualCueingController::OnModelExecutionResponseReceived(
     return;
   }
 
-  if (!sync_service_ ||
-      !sync_service_->GetUserSettings()->GetSelectedTypes().Has(
-          syncer::UserSelectableType::kHistory)) {
+  if (!IsHistorySyncEnabled()) {
     CUEING_LOG("History sync is off.");
     OnShowCueFailed(ContextualCueingDecision::kHistorySyncOff);
     return;
@@ -1013,11 +1140,12 @@ ContextualCueingDecision ContextualCueingController::IsAllowedToShowCue() {
 
 #if !BUILDFLAG(IS_ANDROID)
   if (page_actions::PageActionController* page_action_controller =
-          tab_->GetTabFeatures()->page_action_controller()) {
-    if (page_action_controller->GetActiveAnchoredMessage().has_value()) {
+          page_actions::PageActionController::From(tab_)) {
+    if (page_action_controller->GetActiveAnchoredMessage().has_value() ||
+        active_cue_data_.has_value()) {
       CUEING_LOG(
-          "Not attempting to show/generate cue because another anchored "
-          "message is currently showing.");
+          "Not attempting to show/generate cue because another contextual cue "
+          "or anchored message is currently showing.");
       RecordContextualCueingDecision(
           ContextualCueingDecision::kAnchoredMessageAlreadyShowing);
       return ContextualCueingDecision::kAnchoredMessageAlreadyShowing;
@@ -1123,7 +1251,7 @@ void ContextualCueingController::ShowCue(
                            action_data, cue_id);
 
   page_actions::PageActionController* page_action_controller =
-      tab_->GetTabFeatures()->page_action_controller();
+      page_actions::PageActionController::From(tab_);
   if (!page_action_controller) {
     CUEING_LOG("Not attempting to show cue: no page action controller.");
     RecordContextualCueingDecision(ContextualCueingDecision::kNoActiveTab);
@@ -1179,7 +1307,7 @@ void ContextualCueingController::ShowCue(
   // that a loud anchored message is being shown rather than a quiet chip.
   if (intrusiveness == CueIntrusiveness::kLoud) {
     current_anchored_message_priority_ =
-        page_actions::PageActionPriorityCategory::kContextualCue;
+        page_actions::PageActionPriorityCategory::kProactiveSuggestion;
   }
 
   // Show() must be called before ShowAnchoredMessage() because the page action
@@ -1190,7 +1318,8 @@ void ContextualCueingController::ShowCue(
   if (intrusiveness == CueIntrusiveness::kLoud) {
     page_action_controller->ShowAnchoredMessage(
         kActionAnchoredContextualCue,
-        {.priority = page_actions::PageActionPriorityCategory::kContextualCue});
+        {.priority =
+             page_actions::PageActionPriorityCategory::kProactiveSuggestion});
   }
 
   CUEING_LOG(base::StringPrintf(
@@ -1409,7 +1538,7 @@ void ContextualCueingController::OnCueClicked(
     // Re-show the anchored message to allow for the user to see the tab
     // sharing UI before invoking the cue target's click action
     if (page_actions::PageActionController* page_action_controller =
-            tab_->GetTabFeatures()->page_action_controller()) {
+            page_actions::PageActionController::From(tab_)) {
       current_anchored_message_priority_ =
           page_actions::PageActionPriorityCategory::kUserInteraction;
       page_action_controller->ShowAnchoredMessage(
@@ -1451,7 +1580,7 @@ void ContextualCueingController::OnCueInteraction(
 
   RecordCueingInteractionToPrivateInsights(
       tab_->GetProfile(), cue_id, cue_type, cue, tab_, tabs_to_show,
-      background_tabs, interaction_type, cuj);
+      background_tabs, interaction_type, cuj, shown_duration);
 
   if (interaction_type == ContextualCueingInteraction::kCueDismissed) {
     CueTarget* target = GetTarget(cue_type);
@@ -1471,6 +1600,9 @@ void ContextualCueingController::OnCueInteraction(
 
   switch (interaction_type) {
     case ContextualCueingInteraction::kCueDismissed:
+      if (CueTarget* target = GetTarget(cue_type)) {
+        target->OnDismissed();
+      }
       contextual_cueing_service_->OnCueDismissed(
           cue_type, ShouldRecordUcbStats(cue_type));
       MaybeLaunchDismissHatsSurvey(cue_type, cuj);
@@ -1481,6 +1613,9 @@ void ContextualCueingController::OnCueInteraction(
       }
       break;
     case ContextualCueingInteraction::kCueSuggestionsSettings:
+      if (CueTarget* target = GetTarget(cue_type)) {
+        target->OnSuggestionsSettingsOpened();
+      }
 #if !BUILDFLAG(IS_ANDROID)
       chrome::ShowSettingsSubPageForProfile(tab_->GetProfile(),
                                             chrome::kSuggestionsSubPage);
@@ -1556,7 +1691,7 @@ void ContextualCueingController::HideCue() {
   tab_list_observation_.Reset();
   current_anchored_message_priority_ = std::nullopt;
   page_actions::PageActionController* page_action_controller =
-      tab_->GetTabFeatures()->page_action_controller();
+      page_actions::PageActionController::From(tab_);
   if (!page_action_controller) {
     return;
   }
@@ -1564,14 +1699,24 @@ void ContextualCueingController::HideCue() {
       kActionAnchoredContextualCue);
   page_action_controller->ClearOverrideTooltip(kActionAnchoredContextualCue);
   page_action_controller->HideAnchoredMessage(kActionAnchoredContextualCue);
+  // The anchored message collapses to a suggestion chip when it times out.
+  page_action_controller->HideSuggestionChip(kActionAnchoredContextualCue);
   page_action_controller->Hide(kActionAnchoredContextualCue);
+#endif
+}
+
+void ContextualCueingController::HideCueForTarget(CueTargetType type) {
+#if !BUILDFLAG(IS_ANDROID)
+  if (active_cue_data_ && active_cue_data_->cue_type == type) {
+    HideCue();
+  }
 #endif
 }
 
 void ContextualCueingController::HideAnchoredMessage() {
 #if !BUILDFLAG(IS_ANDROID)
   if (page_actions::PageActionController* page_action_controller =
-          tab_->GetTabFeatures()->page_action_controller()) {
+          page_actions::PageActionController::From(tab_)) {
     page_action_controller->HideAnchoredMessage(kActionAnchoredContextualCue);
   }
 #endif
@@ -1593,6 +1738,14 @@ void ContextualCueingController::ObserveSidePanel() {
 CueTarget* ContextualCueingController::GetTarget(CueTargetType type) {
   auto iter = cue_targets_.find(type);
   return iter != cue_targets_.end() ? iter->second.get() : nullptr;
+}
+
+std::optional<CueTargetType>
+ContextualCueingController::GetShowingCueTargetType() const {
+  if (!active_cue_data_) {
+    return std::nullopt;
+  }
+  return active_cue_data_->cue_type;
 }
 
 bool ContextualCueingController::ShouldRecordUcbStats(

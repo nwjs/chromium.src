@@ -36,8 +36,6 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/history/top_sites_factory.h"
 #include "chrome/browser/history_clusters/history_clusters_service_factory.h"
-#include "chrome/browser/history_embeddings/history_embeddings_service_factory.h"
-#include "chrome/browser/history_embeddings/history_embeddings_utils.h"
 #include "chrome/browser/omnibox/geolocation_header_service_factory.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/preloading/prefetch/search_prefetch/search_prefetch_service.h"
@@ -68,7 +66,6 @@
 #include "components/history/core/browser/top_sites.h"
 #include "components/history/core/common/pref_names.h"
 #include "components/history_clusters/core/features.h"
-#include "components/history_embeddings/content/history_embeddings_service.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/actions/omnibox_pedal_provider.h"
@@ -124,6 +121,8 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/jni_android.h"
+#include "chrome/browser/contextual_tasks/android/contextual_tasks_bridge.h"
+#include "chrome/browser/contextual_tasks/android/contextual_tasks_omnibox_query_helper.h"
 #include "chrome/browser/lens/jni_headers/LensSupportStatusHelper_jni.h"
 #else  // BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
@@ -311,11 +310,6 @@ history::HistoryService* ChromeAutocompleteProviderClient::GetHistoryService() {
 history_clusters::HistoryClustersService*
 ChromeAutocompleteProviderClient::GetHistoryClustersService() {
   return HistoryClustersServiceFactory::GetForBrowserContext(profile_);
-}
-
-history_embeddings::HistoryEmbeddingsSearch*
-ChromeAutocompleteProviderClient::GetHistoryEmbeddingsSearch() {
-  return HistoryEmbeddingsServiceFactory::GetForProfile(profile_);
 }
 
 scoped_refptr<history::TopSites>
@@ -655,15 +649,6 @@ bool ChromeAutocompleteProviderClient::IsSharingHubAvailable() const {
 #endif
 }
 
-bool ChromeAutocompleteProviderClient::IsHistoryEmbeddingsEnabled() const {
-  return history_embeddings::IsHistoryEmbeddingsEnabledForProfile(profile_);
-}
-
-bool ChromeAutocompleteProviderClient::IsHistoryEmbeddingsSettingVisible()
-    const {
-  return history_embeddings::IsHistoryEmbeddingsSettingVisible(profile_);
-}
-
 bool ChromeAutocompleteProviderClient::IsLensEnabled() const {
 #if BUILDFLAG(IS_ANDROID)
   if (base::FeatureList::IsEnabled(lens::features::kLensOverlayAndroid)) {
@@ -699,6 +684,30 @@ bool ChromeAutocompleteProviderClient::AreLensEntrypointsVisible() const {
                    ->GetBrowserWindowInterface())
         ->AreVisible();
   }
+  return false;
+#endif  // BUILDFLAG(IS_ANDROID)
+}
+
+bool ChromeAutocompleteProviderClient::CanOpenCoBrowsePanelWithoutLens() const {
+#if BUILDFLAG(IS_ANDROID)
+  // On Desktop Android the "Ask Google about this page" action opens the
+  // Contextual Tasks side panel, so it does not depend on Lens.
+  return web_contents_getter_ &&
+         contextual_tasks::kContextualTasksEntryPointsOmnibox.Get() &&
+         contextual_tasks::ContextualTasksBridge::
+             ShouldShowAskGoogleEntryPoints(web_contents_getter_.Run());
+#else
+  return false;
+#endif  // BUILDFLAG(IS_ANDROID)
+}
+
+bool ChromeAutocompleteProviderClient::
+    CanFulfillContextualSuggestionsWithoutLens() const {
+#if BUILDFLAG(IS_ANDROID)
+  return web_contents_getter_ &&
+         contextual_tasks::ContextualTasksOmniboxQueryHelper::IsEligible(
+             web_contents_getter_.Run());
+#else
   return false;
 #endif  // BUILDFLAG(IS_ANDROID)
 }
@@ -837,7 +846,7 @@ bool ChromeAutocompleteProviderClient::ShouldOpenCoBrowsePanel() const {
   return omnibox::kAskGCoBrowse.Get() ||
          omnibox::kAskGCoBrowseWithVisualSelection.Get();
 #else
-  return false;
+  return CanOpenCoBrowsePanelWithoutLens();
 #endif
 }
 

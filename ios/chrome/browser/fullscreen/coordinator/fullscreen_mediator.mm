@@ -26,6 +26,7 @@
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
 #import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper_observer_bridge.h"
+#import "ios/web/public/content_type_util.h"
 #import "ios/web/public/navigation/navigation_context.h"
 #import "ios/web/public/ui/crw_web_view_proxy.h"
 #import "ios/web/public/ui/crw_web_view_scroll_view_proxy.h"
@@ -250,7 +251,7 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
   } else {
     [self setViewportInsetRange];
   }
-  [self updateViewportInsets:_browserAgent->insets()];
+  [self updateViewportInsets];
 }
 
 - (void)webState:(web::WebState*)webState
@@ -260,7 +261,7 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
     _browserAgent->ExitFullscreen(
         PassKey(), FullscreenModeTransitionTrigger::kForcedByCode,
         /*animated=*/true);
-    [self updateViewportInsets:_browserAgent->insets()];
+    [self updateViewportInsets];
   }
 }
 
@@ -306,8 +307,8 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
   CGFloat panTransDelta = panTranslation.y - _lastPanTranslationY;
   _lastPanTranslationY = panTranslation.y;
 
-  if (scrollView.isTracking && panTransDelta * delta < 0) {
-    _lastTrackingScrollDelta = delta;
+  if (delta == 0) {
+    return;
   }
 
   CGFloat minOffset = -scrollView.contentInset.top;
@@ -329,30 +330,24 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
   // Ignore programmatic `contentOffset` adjustments triggered by WebKit layer
   // tree commits (e.g., `adjustMainFrameDelegatedScrollPosition` or
   // `contentSize` clamping) while a drag or deceleration is active. When WebKit
-  // snaps `contentOffset` against the active gesture or deceleration within the
-  // scrollable bounds, restore `previousContentOffset` so the page does not
-  // visibly jump.
+  // snaps `contentOffset` without pan gesture movement or against active
+  // deceleration within the scrollable bounds, restore `previousContentOffset`
+  // so the page does not visibly jump. Check `panTransDelta == 0` rather than
+  // requiring opposite signs because dragging the native scroll indicator moves
+  // the pan gesture in the same direction as `contentOffset`.
   if (contentHeightChanged) {
     return;
   }
 
-  BOOL canRestoreOffset =
-      previousContentOffset > minOffset && previousContentOffset < maxOffset;
-
-  if (scrollView.isTracking) {
-    if (panTransDelta * delta >= 0) {
-      if (delta != 0 && canRestoreOffset) {
-        _lastContentOffset = previousContentOffset;
-        _updatingInsets = YES;
-        scrollView.contentOffset =
-            CGPointMake(scrollView.contentOffset.x, previousContentOffset);
-        _updatingInsets = NO;
-      }
-      return;
-    }
-  } else if (scrollView.isDecelerating && _lastTrackingScrollDelta != 0 &&
-             delta * _lastTrackingScrollDelta <= 0) {
-    if (delta * _lastTrackingScrollDelta < 0 && canRestoreOffset) {
+  BOOL isProgrammaticTrackingScroll =
+      scrollView.isTracking && panTransDelta == 0;
+  BOOL isOpposingDecelerationScroll =
+      !scrollView.isTracking && scrollView.isDecelerating &&
+      _lastTrackingScrollDelta != 0 && delta * _lastTrackingScrollDelta < 0;
+  if (isProgrammaticTrackingScroll || isOpposingDecelerationScroll) {
+    BOOL canRestoreOffset =
+        previousContentOffset > minOffset && previousContentOffset < maxOffset;
+    if (canRestoreOffset) {
       _lastContentOffset = previousContentOffset;
       _updatingInsets = YES;
       scrollView.contentOffset =
@@ -362,18 +357,20 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
     return;
   }
 
+  if (scrollView.isTracking) {
+    _lastTrackingScrollDelta = delta;
+  }
+
   if (IsFullscreenEasedTransitionsEnabled() && _browserAgent->is_animating()) {
     return;
   }
   _handlingScroll = YES;
 
-  if (delta != 0) {
-    // If the direction changed, reset the _scrollTotal.
-    if ((delta > 0 && _scrollTotal < 0) || (delta < 0 && _scrollTotal > 0)) {
-      _scrollTotal = delta;
-    } else {
-      _scrollTotal += delta;
-    }
+  // If the direction changed, reset the _scrollTotal.
+  if ((delta > 0 && _scrollTotal < 0) || (delta < 0 && _scrollTotal > 0)) {
+    _scrollTotal = delta;
+  } else {
+    _scrollTotal += delta;
   }
 
   CGFloat scrollVelocity = 0.0;
@@ -545,8 +542,8 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
 #pragma mark - FullscreenBrowserAgentObserving
 
 - (void)fullscreenDidUpdateState:(FullscreenBrowserAgent*)agent {
-  [self updateViewportInsets:agent->insets()
-             initialVelocity:agent->animation_initial_velocity()];
+  [self updateViewportInsetsWithInitialVelocity:
+            agent->animation_initial_velocity()];
 }
 
 - (void)fullscreenDidUpdateObscuredInsetRange:(FullscreenBrowserAgent*)agent {
@@ -574,48 +571,63 @@ inline base::PassKey<FullscreenMediatorPassKeyFactory> PassKey() {
 
 // Updates the WebView's obscuredContentInset and the scroll view's
 // contentInset to adjust for the current position and size of
-// the toolbars.
-- (void)updateViewportInsets:(UIEdgeInsets)insets {
-  [self updateViewportInsets:insets initialVelocity:0.0];
+// the toolbars and keyboard.
+- (void)updateViewportInsets {
+  [self updateViewportInsetsWithInitialVelocity:0.0];
 }
 
-- (void)updateViewportInsets:(UIEdgeInsets)insets
-             initialVelocity:(CGFloat)initialVelocity {
-  if (!self.webState) {
+- (void)updateViewportInsetsWithInitialVelocity:(CGFloat)initialVelocity {
+  if (!self.webState || !_browserAgent) {
     return;
+  }
+
+  UIEdgeInsets obscuredInsets = _browserAgent->insets();
+  UIEdgeInsets contentInsets = _browserAgent->content_insets();
+  CGFloat bottomContentInset = contentInsets.bottom;
+  if (!@available(iOS 26, *)) {
+    if (!web::IsContentTypePdf(self.webState->GetContentsMimeType())) {
+      // Below iOS 26, CRWWebViewContentView insets the WebView's frame by
+      // `obscuredInsets` (except for PDFs), so the scroll view only needs to be
+      // inset by the portion of the keyboard extending above the bottom
+      // toolbar.
+      bottomContentInset -= obscuredInsets.bottom;
+    }
   }
 
   id<CRWWebViewProxy> webView =
       WebViewProxyTabHelper::FromWebState(self.webState)->GetWebViewProxy();
   CRWWebViewScrollViewProxy* scrollView = webView.scrollViewProxy;
 
-  if (UIEdgeInsetsEqualToEdgeInsets(insets, scrollView.contentInset) &&
-      UIEdgeInsetsEqualToEdgeInsets(insets, webView.obscuredInsets)) {
-    return;
-  }
-
   _updatingInsets = YES;
   if (_browserAgent->invalidating_inset_range()) {
     // Do not allow the perceived scroll position to change when the obscured
     // inset is updated due to a device rotation or omnibox position change.
-    CGPoint offset = _scrollViewProxy.contentOffset;
-    offset.y += _scrollViewProxy.contentInset.top;
-    [webView setObscuredInsets:insets initialVelocity:initialVelocity];
-    offset.y -= _scrollViewProxy.contentInset.top;
-    _scrollViewProxy.contentOffset = offset;
+    CGPoint offset = scrollView.contentOffset;
+    offset.y += scrollView.contentInset.top;
+    [webView setObscuredInsets:obscuredInsets initialVelocity:initialVelocity];
+    offset.y -= scrollView.contentInset.top;
+    scrollView.contentOffset = offset;
   } else {
-    [webView setObscuredInsets:insets initialVelocity:initialVelocity];
+    [webView setObscuredInsets:obscuredInsets initialVelocity:initialVelocity];
+  }
+  if (scrollView.contentInset.bottom != bottomContentInset) {
+    UIEdgeInsets updatedContentInset = scrollView.contentInset;
+    updatedContentInset.bottom = bottomContentInset;
+    scrollView.contentInset = updatedContentInset;
   }
   _updatingInsets = NO;
 }
 
 // Snaps the fullscreen progress to 0.0 or 1.0.
 - (void)snap {
+  if (!_browserAgent->IsEnabled() || _browserAgent->IsForceFullscreen()) {
+    return;
+  }
+
   // Show the toolbars if the user started dragging at the bottom of the page
   // and finished dragging while still at the bottom with the toolbars fully
   // collapsed.
   if (_startedDragAtBottom && [self isScrolledToBottom] &&
-      _browserAgent->IsEnabled() && !_browserAgent->IsForceFullscreen() &&
       _browserAgent->State() != FullscreenState::kUIExpanded &&
       [self canCollapseToolbar]) {
     _browserAgent->ExitFullscreen(

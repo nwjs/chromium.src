@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-
 /** Records `durationMs` in the `metricName` histogram. */
 export function recordDuration(metricName: string, durationMs: number) {
   // In rare cases, chrome.metricsPrivate is not available.
@@ -21,16 +19,6 @@ export function recordDuration(metricName: string, durationMs: number) {
         buckets: 100,
       },
       Math.floor(durationMs));
-}
-
-/**
- * Records the duration between navigation start and `msSinceEpoch` in the
- * `metricName` histogram.
- */
-export function recordLoadDuration(metricName: string, msSinceEpoch: number) {
-  recordDuration(
-      metricName,
-      msSinceEpoch - loadTimeData.getValue<number>('navigationStartTime'));
 }
 
 /**
@@ -205,4 +193,27 @@ export enum VoiceError {
 export function recordVoiceAction(action: VoiceAction) {
   recordEnumeration(
       'NewTabPage.VoiceActions', action, VoiceAction.MAX_VALUE + 1);
+}
+
+// LINT.IfChange(NTPThreadsRailExpandedAction)
+/**
+ * User actions within the expanded threads rail handled in Chrome. This enum
+ * must match the numbering for NTPThreadsRailExpandedAction in enums.xml. These
+ * values are persisted to logs. Entries should not be renumbered, removed or
+ * reused.
+ */
+export enum ThreadsRailExpandedAction {
+  CLOSE_CLICKED = 0,
+  NEW_THREAD_CLICKED = 1,
+  NAVIGATE_CLICKED = 2,
+  LOGO_CLICKED = 3,
+  MAX_VALUE = LOGO_CLICKED,
+}
+// LINT.ThenChange(//tools/metrics/histograms/metadata/new_tab_page/enums.xml:NTPThreadsRailExpandedAction)
+
+export function recordThreadsRailExpandedAction(
+    action: ThreadsRailExpandedAction) {
+  recordEnumeration(
+      'NewTabPage.ThreadsRail.ExpandedAction', action,
+      ThreadsRailExpandedAction.MAX_VALUE + 1);
 }

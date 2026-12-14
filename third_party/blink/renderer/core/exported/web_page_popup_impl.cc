@@ -33,6 +33,7 @@
 
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "cc/animation/animation_host.h"
 #include "cc/animation/animation_timeline.h"
 #include "cc/base/features.h"
@@ -61,7 +62,6 @@
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
-#include "third_party/blink/renderer/core/geometry/dom_rect.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/loader/empty_clients.h"
@@ -77,6 +77,7 @@
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/keyboard_codes.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/agent_group_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
 #include "third_party/blink/renderer/platform/text/text_direction.h"
@@ -85,6 +86,7 @@
 #include "third_party/blink/renderer/platform/widget/input/input_metrics.h"
 #include "third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h"
 #include "third_party/blink/renderer/platform/widget/widget_base.h"
+#include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 
 namespace blink {
 namespace {
@@ -116,7 +118,7 @@ Node* FindFirstScroller(Node* event_target) {
     if (CanScroll(node)) {
       return node;
     }
-    box = box->ContainingBlock();
+    box = box->ContainingBox();
   }
   return nullptr;
 }
@@ -198,6 +200,9 @@ class PagePopupChromeClient final : public EmptyChromeClient {
 
   Element* GetPopupClientOwnerElement() override {
     CHECK(popup_ && popup_->popup_client_);
+    if (!popup_->popup_client_->HasOwnerElement()) {
+      return nullptr;
+    }
     return &popup_->popup_client_->OwnerElement();
   }
 
@@ -260,7 +265,7 @@ class PagePopupChromeClient final : public EmptyChromeClient {
     // Destroying/removing the popup's content can be seen as a mutation that
     // ends up calling ScheduleAnimation(). Since the popup is going away, we
     // do not wish to actually do anything.
-    if (popup_->closing_) {
+    if (popup_->state_ != WebPagePopupImpl::State::kOpen) {
       return;
     }
 
@@ -271,6 +276,9 @@ class PagePopupChromeClient final : public EmptyChromeClient {
       // step for the popup. Popup widgets don't run any composite step on their
       // own. And we don't run popup tests with a compositor thread, so no need
       // to check for that.
+      if (!popup_->popup_client_->HasOwnerElement()) {
+        return;
+      }
       Document& opener_document =
           popup_->popup_client_->OwnerElement().GetDocument();
       if (Page* page = opener_document.GetPage()) {
@@ -293,16 +301,31 @@ class PagePopupChromeClient final : public EmptyChromeClient {
     return popup_->widget_base_->ScrollAnimationTimeline();
   }
 
-  const display::ScreenInfo& GetScreenInfo(LocalFrame&) const override {
-    // LocalFrame is ignored since there is only 1 frame in a popup.
-    CHECK(popup_);
-    return popup_->GetScreenInfo();
+  const display::ScreenInfo& GetScreenInfo(LocalFrame& frame) const override {
+    return GetScreenInfos(frame).current();
   }
 
   const display::ScreenInfos& GetScreenInfos(LocalFrame&) const override {
     CHECK(popup_);
     // LocalFrame is ignored since there is only 1 frame in a popup.
-    return popup_->GetScreenInfos();
+    const display::ScreenInfos& screen_infos =
+        popup_->widget_base_->screen_infos();
+    if (!RuntimeEnabledFeatures::LimitPopupWidgetHostPositionEnabled() ||
+        !popup_->opener_web_view_) {
+      return screen_infos;
+    }
+    if (auto* main_frame_widget =
+            popup_->opener_web_view_->MainFrameViewWidget()) {
+      int line_of_death = main_frame_widget->ViewRect().y();
+      const gfx::Rect& avail = screen_infos.current().available_rect;
+      if (line_of_death > avail.y() && line_of_death < avail.bottom()) {
+        constrained_screen_infos_ = screen_infos;
+        constrained_screen_infos_.mutable_current().available_rect.Inset(
+            gfx::Insets::TLBR(line_of_death - avail.y(), 0, 0, 0));
+        return constrained_screen_infos_;
+      }
+    }
+    return screen_infos;
   }
 
   gfx::Size MinimumWindowSize() const override { return gfx::Size(0, 0); }
@@ -363,41 +386,66 @@ class PagePopupChromeClient final : public EmptyChromeClient {
   }
 
   raw_ptr<WebPagePopupImpl, UnprotectedInRelease | DanglingUntriaged> popup_;
+  mutable display::ScreenInfos constrained_screen_infos_;
 };
 
 // WebPagePopupImpl ----------------------------------------------------------
 
-WebPagePopupImpl::WebPagePopupImpl(
+class WebPagePopupImpl::ScopedDeferClose {
+  STACK_ALLOCATED();
+
+ public:
+  explicit ScopedDeferClose(WebPagePopupImpl* popup) : popup_(popup) {
+    ++popup_->defer_close_count_;
+  }
+  ScopedDeferClose(const ScopedDeferClose&) = delete;
+  ScopedDeferClose& operator=(const ScopedDeferClose&) = delete;
+  ~ScopedDeferClose() {
+    if (--popup_->defer_close_count_ == 0 &&
+        popup_->state_ == State::kPendingClose) {
+      popup_->FinishClose();
+    }
+  }
+
+ private:
+  scoped_refptr<WebPagePopupImpl> popup_;
+};
+
+WebPagePopupImpl::WebPagePopupImpl(WebViewImpl* opener_web_view,
+                                   PagePopupClient* popup_client,
+                                   const gfx::RectF& popup_owner_client_rect)
+    : opener_web_view_(opener_web_view),
+      chrome_client_(MakeGarbageCollected<PagePopupChromeClient>(this)),
+      local_frame_client_(MakeGarbageCollected<EmptyLocalFrameClient>()),
+      page_(CreatePage(*chrome_client_, *opener_web_view)),
+      popup_client_(popup_client),
+      popup_owner_client_rect_(popup_owner_client_rect),
+      handle_(NextPopupHandle()) {
+  DCHECK(popup_client_);
+}
+
+bool WebPagePopupImpl::Initialize(
     CrossVariantMojoAssociatedRemote<mojom::blink::PopupWidgetHostInterfaceBase>
         popup_widget_host,
     CrossVariantMojoAssociatedRemote<mojom::blink::WidgetHostInterfaceBase>
         widget_host,
     CrossVariantMojoAssociatedReceiver<mojom::blink::WidgetInterfaceBase>
         widget,
-    WebViewImpl* opener_web_view,
     AgentGroupScheduler& agent_group_scheduler,
-    const display::ScreenInfos& screen_infos,
-    PagePopupClient* popup_client)
-    : opener_web_view_(opener_web_view),
-      chrome_client_(MakeGarbageCollected<PagePopupChromeClient>(this)),
-      local_frame_client_(MakeGarbageCollected<EmptyLocalFrameClient>()),
-      page_(CreatePage(*chrome_client_, *opener_web_view)),
-      popup_client_(popup_client),
-      popup_widget_host_(std::move(popup_widget_host)),
-      widget_base_(std::make_unique<WidgetBase>(
-          /*widget_base_client=*/this,
-          std::move(widget_host),
-          std::move(widget),
-          agent_group_scheduler.DefaultTaskRunner(),
-          /*hidden=*/false,
-          /*never_composited=*/false,
-          /*is_embedded=*/false,
-          /*is_for_scalable_page=*/true)),
-      handle_(NextPopupHandle()) {
-  DCHECK(popup_client_);
+    const display::ScreenInfos& screen_infos) {
+  ScopedDeferClose defer_close(this);
+  popup_widget_host_.Bind(std::move(popup_widget_host));
   popup_widget_host_.set_disconnect_handler(blink::BindOnce(
       &WebPagePopupImpl::WidgetHostDisconnected, blink::Unretained(this)));
-  if (auto* main_frame_widget = opener_web_view->MainFrameViewWidget()) {
+  widget_base_ = std::make_unique<WidgetBase>(
+      /*widget_base_client=*/this, std::move(widget_host), std::move(widget),
+      agent_group_scheduler.DefaultTaskRunner(),
+      /*hidden=*/false,
+      /*never_composited=*/false,
+      /*is_embedded=*/false,
+      /*is_for_scalable_page=*/true);
+
+  if (auto* main_frame_widget = opener_web_view_->MainFrameViewWidget()) {
     if (auto* device_emulator = main_frame_widget->DeviceEmulator()) {
       opener_widget_screen_origin_ = device_emulator->ViewRectOrigin();
       opener_original_widget_screen_origin_ =
@@ -465,12 +513,19 @@ WebPagePopupImpl::WebPagePopupImpl(
 
   SegmentedBuffer data;
   popup_client_->WriteDocument(data);
+  if (state_ != State::kOpen) {
+    return false;
+  }
+
   frame->SetLayoutZoomFactor(popup_client_->ZoomFactor());
   frame->ForceSynchronousDocumentInstall(AtomicString("text/html"),
                                          std::move(data));
+  return state_ == State::kOpen;
+}
 
-  popup_owner_client_rect_ =
-      popup_client_->OwnerElement().GetBoundingClientRect();
+void WebPagePopupImpl::Show() {
+  DCHECK_EQ(state_, State::kOpen);
+  ScopedDeferClose defer_close(this);
   popup_widget_host_->ShowPopup(initial_rect_, GetAnchorRectInScreen(),
                                 blink::BindOnce(&WebPagePopupImpl::DidShowPopup,
                                                 blink::Unretained(this)));
@@ -486,16 +541,10 @@ WebPagePopupImpl::~WebPagePopupImpl() {
 }
 
 void WebPagePopupImpl::DidShowPopup() {
-  if (!widget_base_) {
-    return;
-  }
   widget_base_->AckPendingWindowRect();
 }
 
 void WebPagePopupImpl::DidSetBounds() {
-  if (!widget_base_) {
-    return;
-  }
   widget_base_->AckPendingWindowRect();
 }
 
@@ -589,15 +638,7 @@ void WebPagePopupImpl::ApplyVisualProperties(
   widget_base_->UpdateVisualProperties(visual_properties);
 }
 
-const display::ScreenInfo& WebPagePopupImpl::GetScreenInfo() {
-  return widget_base_->GetScreenInfo();
-}
-
-const display::ScreenInfos& WebPagePopupImpl::GetScreenInfos() {
-  return widget_base_->screen_infos();
-}
-
-const display::ScreenInfo& WebPagePopupImpl::GetOriginalScreenInfo() {
+const display::ScreenInfo& WebPagePopupImpl::GetScreenInfo() const {
   return widget_base_->GetScreenInfo();
 }
 
@@ -643,21 +684,26 @@ void WebPagePopupImpl::PostMessageToPopup(const String& message) {
 }
 
 void WebPagePopupImpl::Update() {
-  if (!page_ && !popup_client_) {
+  if (state_ != State::kOpen || !popup_client_->HasOwnerElement()) {
     return;
   }
 
-  DOMRect* dom_rect = popup_client_->OwnerElement().GetBoundingClientRect();
-  bool forced_update = (*dom_rect != *popup_owner_client_rect_);
+  ScopedDeferClose defer_close(this);
+  Element& owner_element = popup_client_->OwnerElement();
+  owner_element.GetDocument().UpdateStyleAndLayoutForNode(
+      &owner_element, DocumentUpdateReason::kPagePopup);
+  if (state_ != State::kOpen) {
+    // Something inside UpdateStyleAndLayoutForNode() closed this popup.
+    return;
+  }
+  gfx::RectF owner_client_rect =
+      owner_element.GetBoundingClientRectNoLifecycleUpdate();
+  bool forced_update = (owner_client_rect != popup_owner_client_rect_);
   if (forced_update) {
-    popup_owner_client_rect_ = dom_rect;
+    popup_owner_client_rect_ = owner_client_rect;
   }
 
   popup_client_->Update(forced_update);
-  if (!widget_base_) {
-    // Something inside Update() closed this popup.
-    return;
-  }
   if (forced_update) {
     SetWindowRect(WindowRectInScreen());
   }
@@ -684,6 +730,10 @@ AXObject* WebPagePopupImpl::RootAXObject(Element* popup_owner) {
 }
 
 void WebPagePopupImpl::SetWindowRect(const gfx::Rect& rect_in_screen) {
+  if (state_ != State::kOpen) {
+    return;
+  }
+
   if (ShouldCheckPopupPositionForTelemetry()) {
     gfx::Rect owner_window_rect_in_screen = OwnerWindowRectInScreen();
     Document& document = popup_client_->OwnerElement().GetDocument();
@@ -761,9 +811,10 @@ void WebPagePopupImpl::Resize(const gfx::Size& new_size_in_viewport) {
 
 WebInputEventResult WebPagePopupImpl::HandleKeyEvent(
     const WebKeyboardEvent& event) {
-  if (closing_) {
+  if (state_ != State::kOpen) {
     return WebInputEventResult::kNotHandled;
   }
+  ScopedDeferClose defer_close(this);
 
   if (suppress_next_keypress_event_) {
     suppress_next_keypress_event_ = false;
@@ -779,9 +830,21 @@ WebInputEventResult WebPagePopupImpl::HandleKeyEvent(
       suppress_next_keypress_event_ = true;
     }
   }
-  LocalFrame::NotifyUserActivation(
-      popup_client_->OwnerElement().GetDocument().GetFrame(),
-      mojom::blink::UserActivationNotificationType::kInteraction);
+  // TODO(crbug.com/40091540): Remove user activation notification for all
+  // non-keydown events. Apparently this notification was added without the
+  // understanding that a single user key "click" fires down/up/char events.
+  // While sending 3 notifications for a single user action is not terrible
+  // (because we only ever track a _single_ user activation per Window), this
+  // allows opportunistic "in-between" consumptions by the popup client.
+  if (popup_client_->HasOwnerElement()) {
+    LocalFrame::NotifyUserActivation(
+        popup_client_->OwnerElement().GetDocument().GetFrame(),
+        mojom::blink::UserActivationNotificationType::kInteraction);
+    // User-activation handlers may synchronously close the popup.
+    if (state_ != State::kOpen) {
+      return WebInputEventResult::kNotHandled;
+    }
+  }
   return MainFrame().GetEventHandler().KeyEvent(event);
 }
 
@@ -828,7 +891,7 @@ WebInputEventResult WebPagePopupImpl::HandleCharEvent(
 
 WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
     const WebGestureEvent& event) {
-  if (closing_) {
+  if (state_ != State::kOpen) {
     return WebInputEventResult::kNotHandled;
   }
   if (event.GetType() == WebInputEvent::Type::kGestureTap ||
@@ -838,9 +901,15 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
       Cancel();
       return WebInputEventResult::kNotHandled;
     }
-    LocalFrame::NotifyUserActivation(
-        popup_client_->OwnerElement().GetDocument().GetFrame(),
-        mojom::blink::UserActivationNotificationType::kInteraction);
+    if (popup_client_->HasOwnerElement()) {
+      LocalFrame::NotifyUserActivation(
+          popup_client_->OwnerElement().GetDocument().GetFrame(),
+          mojom::blink::UserActivationNotificationType::kInteraction);
+      // User-activation handlers may synchronously close the popup.
+      if (state_ != State::kOpen) {
+        return WebInputEventResult::kNotHandled;
+      }
+    }
     CheckScreenPointInOwnerWindowAndCount(
         event.PositionInScreen(),
         WebFeature::kPopupGestureTapExceedsOwnerWindowBounds);
@@ -898,11 +967,20 @@ WebInputEventResult WebPagePopupImpl::HandleGestureEvent(
 
 void WebPagePopupImpl::HandleMouseDown(LocalFrame& main_frame,
                                        const WebMouseEvent& event) {
+  if (state_ != State::kOpen) {
+    return;
+  }
   if (IsViewportPointInWindow(event.PositionInWidget().x(),
                               event.PositionInWidget().y())) {
-    LocalFrame::NotifyUserActivation(
-        popup_client_->OwnerElement().GetDocument().GetFrame(),
-        mojom::blink::UserActivationNotificationType::kInteraction);
+    if (popup_client_->HasOwnerElement()) {
+      LocalFrame::NotifyUserActivation(
+          popup_client_->OwnerElement().GetDocument().GetFrame(),
+          mojom::blink::UserActivationNotificationType::kInteraction);
+      // User-activation handlers may synchronously close the popup.
+      if (state_ != State::kOpen) {
+        return;
+      }
+    }
     CheckScreenPointInOwnerWindowAndCount(
         event.PositionInScreen(),
         WebFeature::kPopupMouseDownExceedsOwnerWindowBounds);
@@ -915,6 +993,9 @@ void WebPagePopupImpl::HandleMouseDown(LocalFrame& main_frame,
 WebInputEventResult WebPagePopupImpl::HandleMouseWheel(
     LocalFrame& main_frame,
     const WebMouseWheelEvent& event) {
+  if (state_ != State::kOpen) {
+    return WebInputEventResult::kNotHandled;
+  }
   if (IsViewportPointInWindow(event.PositionInWidget().x(),
                               event.PositionInWidget().y())) {
     CheckScreenPointInOwnerWindowAndCount(
@@ -960,7 +1041,9 @@ bool WebPagePopupImpl::IsViewportPointInWindow(int x, int y) {
 bool WebPagePopupImpl::ShouldCheckPopupPositionForTelemetry() const {
   // Avoid doing any telemetry work when the popup is closing or the
   // owner element is not shown anymore.
-  return !closing_ && popup_client_->OwnerElement().GetDocument().View();
+  return state_ == State::kOpen && popup_client_ &&
+         popup_client_->HasOwnerElement() &&
+         popup_client_->OwnerElement().GetDocument().View();
 }
 
 void WebPagePopupImpl::CheckScreenPointInOwnerWindowAndCount(
@@ -993,18 +1076,20 @@ gfx::Rect WebPagePopupImpl::GetAnchorRectInScreen() const {
 }
 
 WebInputEventResult WebPagePopupImpl::DispatchBufferedTouchEvents() {
-  if (closing_) {
+  if (state_ != State::kOpen) {
     return WebInputEventResult::kNotHandled;
   }
+  ScopedDeferClose defer_close(this);
   return MainFrame().GetEventHandler().DispatchBufferedTouchEvents();
 }
 
 WebInputEventResult WebPagePopupImpl::HandleInputEvent(
     const WebCoalescedInputEvent& event) {
-  if (closing_) {
+  if (state_ != State::kOpen) {
     return WebInputEventResult::kNotHandled;
   }
   DCHECK(!WebInputEvent::IsTouchEventType(event.Event().GetType()));
+  ScopedDeferClose defer_close(this);
   return WidgetEventHandler::HandleInputEvent(event, &MainFrame());
 }
 
@@ -1069,15 +1154,32 @@ void WebPagePopupImpl::WidgetHostDisconnectedForTesting() {
 }
 
 void WebPagePopupImpl::Close() {
+  if (state_ == State::kPendingClose || state_ == State::kClosed) {
+    return;
+  }
+  // Prevent any queued disconnect notification or pending response callbacks
+  // from firing once close starts.
+  popup_widget_host_.reset();
+  if (defer_close_count_ > 0) {
+    state_ = State::kPendingClose;
+    return;
+  }
+  FinishClose();
+}
+
+void WebPagePopupImpl::FinishClose() {
+  DCHECK_NE(state_, State::kClosed);
+  state_ = State::kClosed;
+  scoped_refptr<WebPagePopupImpl> protector(this);
+
   // If the popup is closed from the renderer via Cancel(), then ClosePopup()
   // has already run on another stack, and destroyed |page_|. If the popup is
   // closed from the browser via IPC to RenderWidget, then we come here first
   // and want to synchronously Cancel() immediately.
   if (page_) {
-    // We set |closing_| here to inform ClosePopup() that it is being run
-    // synchronously from inside Close().
-    closing_ = true;
-    // This should end up running ClosePopup() though the PopupClient.
+    // `state_` is already kClosed, which also informs ClosePopup() that it is
+    // being run synchronously from inside FinishClose().
+    // This should end up running ClosePopup() through the PopupClient.
     Cancel();
     // Cancel() may have synchronously triggered ClosePopup() and destroyed
     // page_.
@@ -1088,7 +1190,9 @@ void WebPagePopupImpl::Close() {
       }
       DestroyPage();
       if (opener_web_view_) {
-        opener_web_view_->CleanupPagePopup();
+        if (opener_web_view_->GetPagePopup() == this) {
+          opener_web_view_->CleanupPagePopup();
+        }
         opener_web_view_ = nullptr;
       }
     }
@@ -1105,31 +1209,33 @@ void WebPagePopupImpl::Close() {
 }
 
 void WebPagePopupImpl::ClosePopup() {
+  ScopedDeferClose defer_close(this);
+
   // There's always a |page_| when we get here because if we Close() this object
   // due to ClosePopupWidgetSoon(), it will see the |page_| destroyed and not
   // run this method again. And the renderer does not close the same popup more
   // than once.
   DCHECK(page_);
+  if (!page_) {
+    return;
+  }
 
   // If the popup is closed from the renderer via Cancel(), then we want to
   // initiate closing immediately here, but send a request for completing the
   // close process through the browser via PopupWidgetHost::RequestClosePopup(),
   // which will disconnect the channel come back to this class to
-  // WidgetHostDisconnected(). If |closing_| is already true, then the browser
-  // initiated the close on its own, via WidgetHostDisconnected IPC, which means
-  // ClosePopup() is being run inside the same stack, and does not need to
-  // request the browser to close the widget.
-  const bool running_inside_close = closing_;
-  if (!running_inside_close) {
+  // WidgetHostDisconnected(). If |state_| is already kPendingClose or kClosed,
+  // then the browser initiated the close on its own, via WidgetHostDisconnected
+  // IPC, so we do not need to request the browser to close the widget.
+  if (state_ == State::kOpen) {
     // Bounce through the browser to get it to close the RenderWidget, which
     // will Close() this object too. Only if we're not currently already
     // responding to the browser closing us though. We don't need to do a post
     // task like WebViewImpl::CloseWindowSoon does because we shouldn't be
     // executing javascript influencing this popup widget.
     popup_widget_host_->RequestClosePopup();
+    state_ = State::kClosing;
   }
-
-  closing_ = true;
 
   {
     // This function can be called in EventDispatchForbiddenScope for the main
@@ -1151,7 +1257,9 @@ void WebPagePopupImpl::ClosePopup() {
   // lifetime of this object since it owns a reference, but it should only be
   // to call HasSamePopupClient().
   if (opener_web_view_) {
-    opener_web_view_->CleanupPagePopup();
+    if (opener_web_view_->GetPagePopup() == this) {
+      opener_web_view_->CleanupPagePopup();
+    }
     opener_web_view_ = nullptr;
   }
 }
@@ -1236,7 +1344,7 @@ Element& WebPagePopupImpl::OwnerElement() {
 
 // WebPagePopup ----------------------------------------------------------------
 
-WebPagePopupImpl* WebPagePopupImpl::Create(
+scoped_refptr<WebPagePopupImpl> WebPagePopupImpl::Create(
     CrossVariantMojoAssociatedRemote<mojom::blink::PopupWidgetHostInterfaceBase>
         popup_widget_host,
     CrossVariantMojoAssociatedRemote<mojom::blink::WidgetHostInterfaceBase>
@@ -1246,18 +1354,23 @@ WebPagePopupImpl* WebPagePopupImpl::Create(
     WebViewImpl* opener_webview,
     AgentGroupScheduler& agent_group_scheduler,
     const display::ScreenInfos& screen_infos,
-    PagePopupClient* popup_client) {
+    PagePopupClient* popup_client,
+    const gfx::RectF& popup_owner_client_rect) {
   // A WebPagePopupImpl instance usually has two references.
   //  - One owned by the instance itself. It represents the visible widget.
-  //  - One owned by a WebViewImpl. It's released when the WebViewImpl ask the
+  //  - One owned by a WebViewImpl. It's released when the WebViewImpl asks the
   //    WebPagePopupImpl to close.
   // We need them because the closing operation is asynchronous and the widget
   // can be closed while the WebViewImpl is unaware of it.
-  auto popup = base::AdoptRef(new WebPagePopupImpl(
-      std::move(popup_widget_host), std::move(widget_host), std::move(widget),
-      opener_webview, agent_group_scheduler, screen_infos, popup_client));
+  auto popup = base::AdoptRef(new WebPagePopupImpl(opener_webview, popup_client,
+                                                   popup_owner_client_rect));
   popup->AddRef();
-  return popup.get();
+  if (!popup->Initialize(std::move(popup_widget_host), std::move(widget_host),
+                         std::move(widget), agent_group_scheduler,
+                         screen_infos)) {
+    return nullptr;
+  }
+  return popup;
 }
 
 }  // namespace blink

@@ -52,6 +52,7 @@ import org.chromium.chrome.browser.KeyboardShortcuts;
 import org.chromium.chrome.browser.bookmarks.BookmarkUtils;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuItem.Item;
 import org.chromium.chrome.browser.contextmenu.ContextMenuCoordinator.ContextMenuItemType;
+import org.chromium.chrome.browser.contextual_tasks.ContextualTasksUtils;
 import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
 import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.enterprise.util.DataProtectionBridge;
@@ -94,7 +95,6 @@ import org.chromium.chrome.browser.ui.lens.LensOverlayTabHelper;
 import org.chromium.chrome.browser.ui.signin.ForcedSigninStatusProvider;
 import org.chromium.components.browser_ui.share.ShareParams;
 import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
 import org.chromium.components.embedder_support.contextmenu.ChipDelegate;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuImageFormat;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuItemDelegate;
@@ -107,6 +107,7 @@ import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.ukm.UkmRecorder;
 import org.chromium.components.url_formatter.UrlFormatter;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.content_public.browser.BrowserStartupController;
 import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.WebContents;
@@ -277,6 +278,8 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             Action.CREATE_QR_CODE,
             Action.ASK_GEMINI,
             Action.ASK_GEMINI_IMAGE,
+            Action.ASK_GOOGLE_ABOUT_PAGE,
+            Action.ASK_GOOGLE_ABOUT_IMAGE,
         })
         @Retention(RetentionPolicy.SOURCE)
         public @interface Action {
@@ -341,7 +344,9 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             int CREATE_QR_CODE = 58;
             int ASK_GEMINI = 59;
             int ASK_GEMINI_IMAGE = 60;
-            int NUM_ENTRIES = 61;
+            int ASK_GOOGLE_ABOUT_PAGE = 61;
+            int ASK_GOOGLE_ABOUT_IMAGE = 62;
+            int NUM_ENTRIES = 63;
         }
 
         // LINT.ThenChange(/tools/metrics/histograms/enums.xml:ContextMenuOptionAndroid)
@@ -541,6 +546,12 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 : GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_PAGE;
     }
 
+    private static void recordGlicEntryPointClick(
+            @GlicInvocationSource int source, @Nullable Tab tab) {
+        boolean isNtp = tab != null && UrlUtilities.isNtpUrl(tab.getUrl());
+        GlicMetrics.recordEntryPointClick(source, isNtp);
+    }
+
     @Override
     public List<ModelList> buildContextMenu() {
         int nextCustomMenuItemId = CUSTOM_MENU_ITEM_ID_START;
@@ -607,6 +618,10 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                                     isEnabled));
                     maybeRecordUkmLensShown();
                 }
+                if (ContextualTasksUtils.shouldShowAskGoogleEntryPoint(
+                        getTab(), ChromeFeatureList.sContextualTasksEntryPointsPageContextMenu)) {
+                    pageGroup.add(createListItem(Item.ASK_GOOGLE_ABOUT_PAGE));
+                }
                 boolean isChromeOrNativePage =
                         UrlUtilities.isChromeScheme(mParams.getPageUrl())
                                 || (getTab() != null && getTab().isNativePage());
@@ -615,7 +630,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                                 Item.READING_MODE,
                                 /* showInProductHelp= */ false,
                                 !isChromeOrNativePage
-                                        && !DomDistillerUrlUtils.isDistilledPage(
+                                        && !WebDistillerUrlUtils.isDistilledPage(
                                                 mParams.getPageUrl())));
                 groupedItems.add(pageGroup);
 
@@ -879,6 +894,11 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
 
             if (enableShareFromContextMenu()) {
                 imageGroup.add(createShareListItem(Item.SHARE_IMAGE, Item.DIRECT_SHARE_IMAGE));
+            }
+
+            if (ContextualTasksUtils.shouldShowAskGoogleEntryPoint(
+                    getTab(), ChromeFeatureList.sContextualTasksEntryPointsImageContextMenu)) {
+                imageGroup.add(createListItem(Item.ASK_GOOGLE_ABOUT_IMAGE));
             }
 
             if (shouldShowAskGeminiForImage()) {
@@ -1230,6 +1250,15 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             SharedPreferencesManager prefManager = ChromeSharedPreferences.getInstance();
             prefManager.writeBoolean(
                     ChromePreferenceKeys.CONTEXT_MENU_SEARCH_TAB_WITH_GOOGLE_LENS_CLICKED, true);
+        } else if (itemId == R.id.contextmenu_ask_google_about_page) {
+            recordContextMenuSelection(ContextMenuUma.Action.ASK_GOOGLE_ABOUT_PAGE);
+            ContextualTasksUtils.openAskGoogleAboutThisPage(
+                    getTab(),
+                    LensOverlayInvocationSource.CONTENT_AREA_CONTEXT_MENU_PAGE_ASK_GOOGLE);
+        } else if (itemId == R.id.contextmenu_ask_google_about_image) {
+            recordContextMenuSelection(ContextMenuUma.Action.ASK_GOOGLE_ABOUT_IMAGE);
+            ContextualTasksUtils.openAskGoogleAboutThisImage(
+                    getTab(), mNativeDelegate.getRenderFrameHost(), getTitleOrGuessIfNotPresent());
         } else if (itemId == R.id.contextmenu_send_tab_to_self) {
             recordContextMenuSelection(ContextMenuUma.Action.SEND_TAB_TO_SELF);
             Tab tab = getTab();
@@ -1354,8 +1383,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             mNativeDelegate.setPictureInPicture(enterPiP);
         } else if (itemId == R.id.contextmenu_show_interest_in_element) {
             recordContextMenuSelection(ContextMenuUma.Action.SHOW_INTEREST_IN_ELEMENT);
-            WebContents webContents = mItemDelegate.getWebContents();
-            webContents.showInterestInElement(mParams.getInterestForNodeID());
+            mNativeDelegate.showInterestInElement();
         } else if (itemId == R.id.contextmenu_open_image_in_new_tab) {
             recordContextMenuSelection(ContextMenuUma.Action.OPEN_IMAGE_IN_NEW_TAB);
             GURL url =
@@ -1476,15 +1504,17 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
             }
         } else if (itemId == R.id.contextmenu_ask_gemini) {
             recordContextMenuSelection(ContextMenuUma.Action.ASK_GEMINI);
+            @GlicInvocationSource int source = getAskGeminiInvocationSource();
             Tab askGeminiTab = getTab();
-            mClickedGlicSource = getAskGeminiInvocationSource();
+            recordGlicEntryPointClick(source, askGeminiTab);
+            mClickedGlicSource = source;
             if (askGeminiTab != null) {
-                GlicKeyedServiceHandler.invoke(
-                        getProfile(), askGeminiTab, GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU);
+                GlicKeyedServiceHandler.invoke(getProfile(), askGeminiTab, source);
             }
         } else if (itemId == R.id.contextmenu_ask_gemini_image) {
             recordContextMenuSelection(ContextMenuUma.Action.ASK_GEMINI_IMAGE);
             Tab askGeminiImageTab = getTab();
+            recordGlicEntryPointClick(GlicInvocationSource.SHARED_IMAGE, askGeminiImageTab);
             mClickedGlicSource = GlicInvocationSource.SHARED_IMAGE;
             if (askGeminiImageTab != null) {
                 GlicKeyedServiceHandler.shareContextImage(
@@ -1517,9 +1547,10 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
 
     @Override
     public void onMenuClosed() {
+        Profile profile = getProfile();
         for (int source : mShownGlicSources) {
             GlicMetrics.recordWebContentsContextMenuResult(
-                    source, Objects.equals(mClickedGlicSource, source));
+                    profile, source, Objects.equals(mClickedGlicSource, source));
         }
         mShownGlicSources.clear();
         mClickedGlicSource = null;
@@ -1797,7 +1828,7 @@ public class ChromeContextMenuPopulator implements ContextMenuPopulator {
                 .with(TITLE, title)
                 .with(ENABLED, enabled)
                 .with(TEXT_APPEARANCE_ID, BrowserUiListMenuUtils.getDefaultTextAppearanceStyle())
-                .with(SHORTCUT_TEXT, KeyboardShortcuts.getShortcutText(menuItemId))
+                .with(SHORTCUT_TEXT, KeyboardShortcuts.getShortcutText(mContext, menuItemId))
                 .build();
     }
 

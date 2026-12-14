@@ -18,6 +18,8 @@ source_set("base") {
     "tab_width_constraints.h",
   ]
 
+  public_deps = [ "//chrome/browser/ui/views/tabs/hovercard:hovercard_helpers" ]
+
   deps = [
     "//base",
     "//chrome/browser/ui/tabs",
@@ -65,6 +67,7 @@ source_set("tab_group") {
     ":base",
     "//base",
     "//chrome/browser/ui/tabs:tab_group",
+    "//chrome/browser/ui/views/tabs/common",
     "//chrome/browser/ui/views/tabs/groups",
     "//chrome/browser/ui/views/tabs/hovercard",
     "//components/tab_groups",
@@ -572,6 +575,7 @@ source_set("unit_tests") {
     "//base/i18n:test_support",
     "//base/test:test_support",
     "//chrome/app:generated_resources",
+    "//chrome/app/theme:theme_resources",
     "//chrome/browser/glic",
     "//chrome/browser/glic/browser_ui",
     "//chrome/browser/glic/test_support",
@@ -592,6 +596,7 @@ source_set("unit_tests") {
     "//chrome/browser/ui/views/tabs/hovercard",
     "//chrome/browser/ui/views/tabs/shared",
     "//chrome/browser/ui/views/tabs/tab",
+    "//chrome/test/base:test_theme_provider",
     "//chrome/test/base:testing_browser_process",
     "//chrome/test/base:testing_profile",
     "//chrome/test/views",

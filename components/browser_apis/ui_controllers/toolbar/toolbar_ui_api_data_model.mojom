@@ -174,18 +174,9 @@ struct OmniboxActionPointer {
 };
 
 struct OmniboxActionDropText {
-  // The text or URL (e.g. from a link drop) to be dropped into the omnibox.
-  //
-  // String16 is used here instead of url.mojom.Url for two reasons:
-  // 1. Parity with the native Omnibox: The backend classification logic in
-  //    `AutocompleteClassifier::Classify` (and the broader autocomplete
-  //    controller) expects raw user input as a string to distinguish between
-  //    search queries and various URL forms.
-  // 2. Handling sanitization: Blink's renderer-side sanitization (e.g. in
-  //    `RenderProcessHostImpl::FilterURL`) replaces restricted URLs like
-  //    `javascript:` with `about:blank#blocked` in the `text/uri-list` format.
-  //    Using a string allows the WebUI to fall back to `text/plain` to recover
-  //    the raw input for proper processing in the browser process.
+  // The plain text (`text/plain`) dropped into the omnibox. Like the native
+  // omnibox, the browser collapses its whitespace and strips `javascript:`
+  // schemes before showing it.
   mojo_base.mojom.String16 text;
 };
 
@@ -202,7 +193,12 @@ union OmniboxAction {
   OmniboxActionTextInput text_input;
   OmniboxActionKey key;
   OmniboxActionPointer pointer;
+  // A drop is reported as a single action, preferring a URL, then files, then
+  // plain text, like OmniboxViewViews::PerformDrop().
   OmniboxActionDropText drop_text;
+  // Notifies the browser a URL (`text/uri-list`) was dropped into the omnibox.
+  // The browser uses the URL it captured from the drag.
+  mojo_base.mojom.Empty drop_url;
   OmniboxActionDropFile drop_file;
   // Notifies the browser the user started dragging text out of the omnibox.
   mojo_base.mojom.Empty drag_start;
@@ -327,6 +323,26 @@ struct GlicButtonState {
   // available. This string is for display only and must not be
   // programmatically parsed.
   string? nudge_label;
+  // Whether the Glic button is joined with the actor task icon as a split
+  // button (collapsed to icon-only with a flattened trailing edge).
+  bool is_split = false;
+};
+
+// State of the Glic actor task icon (the autobrowse task indicator) in the
+// toolbar. It is only shown next to the Glic button, forming a split button.
+struct GlicActorTaskIconState {
+  // Whether the icon should be shown (i.e. an actor task is active).
+  bool should_show = false;
+  // Nudge text to display next to the icon when a nudge is active, if
+  // available. This string is for display only and must not be
+  // programmatically parsed.
+  string? nudge_label;
+  // Tooltip and accessible name for the icon. This string is for display only
+  // and must not be programmatically parsed.
+  string tooltip;
+  // Whether the icon is in its pressed state (i.e. while the actor task list
+  // bubble is showing).
+  bool is_pressed = false;
 };
 
 // The type of icon state for the app menu. These values drive the visual
@@ -451,7 +467,7 @@ enum ContentSettingImageType {
   // kMidi = 20, // Deprecated.
   kNotifications = 21,
 
-  [EnableIf=is_chromeos] kSmartCard = 22,
+  [EnableIf=enable_smart_card] kSmartCard = 22,
 
   [EnableIf=is_win] kProtectedMediaIdentifier = 23,
 };
@@ -778,6 +794,19 @@ struct DownloadProgressRingState {
   uint8? progress_percentage;
 };
 
+// Visual style used to indicate that a pinned toolbar action button is engaged
+// (`activated`). Mirrors `ActionItemEngagedIndicatorStyle` in
+// //chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.h.
+enum PinnedToolbarActionEngagedIndicatorStyle {
+  // Colors the button icon with `--color-toolbar-action-item-engaged` and shows
+  // an underline status indicator below the icon.
+  kUnderline,
+  // Shows a circular background highlight
+  // (`--color-avatar-button-highlight-default`) behind the button when not
+  // highlighted (`is-menu-open`).
+  kCircleHighlight,
+};
+
 // The state of a pinned toolbar action button that should be displayed.
 struct PinnedToolbarActionState {
   // The action to invoke upon click of this button.
@@ -791,6 +820,12 @@ struct PinnedToolbarActionState {
 
   // Should this button appear activated?
   bool activated;
+
+  // Visual style used to indicate that the action is engaged when `activated`
+  // is true. Mirrors `kActionItemEngagedIndicatorStyleKey` and
+  // `PinnedActionToolbarButton::SetEngagedIndicatorStyle()`.
+  PinnedToolbarActionEngagedIndicatorStyle engaged_indicator_style =
+      PinnedToolbarActionEngagedIndicatorStyle.kUnderline;
 
   // Tooltip text to display on hover.
   mojo_base.mojom.String16 tooltip;
@@ -811,6 +846,12 @@ struct PinnedToolbarActionState {
   // The number to show in the badge drawn over the icon, if any. Null if this
   // action has no badge.
   int32? badge_number;
+
+  // Delta (in dp) applied to the default toolbar button icon size when
+  // rendering `icon`. Always non-positive. Mirrors
+  // `chrome::kActionItemIconSizeDeltaKey` and
+  // PinnedActionToolbarButton::GetIconSize().
+  int32 icon_size_delta = 0;
 };
 
 struct LocationBarState {
@@ -980,6 +1021,9 @@ struct ToolbarState {
 
   // State of the Glic button in the toolbar.
   GlicButtonState glic_button_state;
+
+  // State of the Glic actor task icon in the toolbar.
+  GlicActorTaskIconState glic_actor_task_icon_state;
 
   // True while toolbar button icons should use the inactive color because the
   // browser window is inactive. Only ever true on platforms where

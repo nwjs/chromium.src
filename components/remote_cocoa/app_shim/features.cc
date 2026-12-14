@@ -19,6 +19,14 @@ BASE_FEATURE(kImmersiveFullscreenSpaceSwitchMitigation,
 BASE_FEATURE(kImmersiveFullscreenOverlayWindowDebug,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Immersive fullscreen v2. When enabled, top chrome (tab strip, toolbar,
+// bookmarks bar) stays in the browser window in immersive fullscreen, instead
+// of being moved into overlay widgets that AppKit reparents into its
+// NSToolbarFullScreenWindow. The NSToolbarFullScreenWindow, which hosts the
+// window controls, is made transparent, and top chrome follows it as it slides
+// in and out with the menu bar.
+BASE_FEATURE(kMacImmersiveFullscreenV2, base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kSuppressAppKitFrameAdjustmentsDuringMoveLoop,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -32,5 +40,17 @@ BASE_FEATURE(kMacFullScreenAuxiliaryFileDialog,
 // Kill switch for clearing the first responder before hiding a WebContents in
 // the NSToolbarFullScreenWindow. See https://crbug.com/573809833.
 BASE_FEATURE(kClearFirstResponderInToolbarFullScreenWindow,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// When enabled, `NativeWidgetNSWindowBridge` registers all top-level
+// (non-child, non-tooltip) Views windows with `WindowOcclusionCheckerMac`,
+// rather than only tracking windows that contain a `WebContentsViewCocoa`.
+BASE_FEATURE(kTrackAllTopLevelWindowsForOcclusion,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Killswitch for allowing ancestor windows to apply cursor updates while an
+// opted-in child window (such as the Full WebUI omnibox popup) is the key
+// window.
+BASE_FEATURE(kMacCursorUpdatesUnderKeyChildWindow,
              base::FEATURE_ENABLED_BY_DEFAULT);
 }  // namespace remote_cocoa::features

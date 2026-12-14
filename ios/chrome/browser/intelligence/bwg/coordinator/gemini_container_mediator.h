@@ -25,7 +25,7 @@ class AuthenticationService;
 class Browser;
 class FullscreenController;
 class GeminiContainerMediatorEventHandler;
-class GeminiSharedTabsDelegate;
+class GeminiSharedTabsManager;
 @class GeminiConfiguration;
 @class GeminiGatewayManager;
 @class GeminiPageContext;
@@ -37,6 +37,7 @@ class GeminiSharedTabsDelegate;
 @protocol GeminiCommands;
 @protocol GeminiContainerMediatorDelegate;
 @protocol GeminiZeroStateConsumer;
+@protocol SnackbarCommands;
 
 // Mediator for the Gemini container.
 @interface GeminiContainerMediator : NSObject <AssistantContainerDelegate,
@@ -44,7 +45,8 @@ class GeminiSharedTabsDelegate;
                                                GeminiViewStateDelegate,
                                                GeminiZeroStateMutator>
 
-// Delegate notified of Gemini actuation task transitions.
+// Delegate handling container presentation and Gemini actuation task
+// transitions.
 @property(nonatomic, weak) id<GeminiContainerMediatorDelegate> delegate;
 
 // Delegate for handling events from the mediator. Temporarily used by
@@ -63,6 +65,9 @@ class GeminiSharedTabsDelegate;
 
 // Controller for browser fullscreen state.
 @property(nonatomic, assign) FullscreenController* fullscreenController;
+
+// Handler for displaying snackbars.
+@property(nonatomic, weak) id<SnackbarCommands> snackbarHandler;
 
 // Consumer interface for handling UI updates from the coordinator.
 @property(nonatomic, weak) id<GeminiContainerConsumer> consumer;
@@ -86,13 +91,15 @@ class GeminiSharedTabsDelegate;
              actorService:(actor::ActorService*)actorService
     authenticationService:(AuthenticationService*)authService
              eventHandler:(GeminiContainerMediatorEventHandler*)eventHandler
-       sharedTabsDelegate:(GeminiSharedTabsDelegate*)sharedTabsDelegate
+        sharedTabsManager:(GeminiSharedTabsManager*)sharedTabsManager
     sessionMetricsManager:(GeminiSessionMetricsManager*)sessionMetricsManager
     NS_DESIGNATED_INITIALIZER;
 
 - (instancetype)init NS_UNAVAILABLE;
 
-// TODO(crbug.com/535579970): Move to private after migration is complete.
+// TODO(crbug.com/535579970): Move to private, remove the `pageContext`
+// parameter, and read `_initialPageContext` directly after migration is
+// complete.
 // Creates and returns the GeminiConfiguration for the active web state, using
 // `pageContext` as its initial page context (e.g. an already generated full
 // page context). Falls back to the partial page context when nil.
@@ -130,18 +137,26 @@ class GeminiSharedTabsDelegate;
 // `disconnect` handles all the cleanup that should happen before
 // mediator/`GeminiBrowserAgent` destruction.
 // TODO(crbug.com/535579970): After the migration is done we can merge
-// `onFloatyInvoked`/`onFloatyDismiss` into `connect`/`disconnect` as for the
-// new code path the lifecycle of floaty and the mediator will be the same.
+// `onFloatyInvoked`/`onFloatyDismiss` into `didPresentContainer`/`disconnect`
+// as for the new code path the lifecycle of floaty and the mediator will be
+// the same.
 - (void)onFloatyInvoked;
 - (void)onFloatyDismiss;
 
-// Fetches zero-state suggestions for the active web state, or hides them when
-// its page context is detached or not eligible to be attached.
-- (void)fetchZeroStateSuggestions:(GeminiStartupState*)startupState;
+// Fetches zero-state suggestions for the active web state when zero state is
+// visible, or hides them when suppressed or when its page context is detached
+// or not eligible to be attached.
+- (void)fetchZeroStateSuggestions;
 
-// Handles initial setup for UI state, page context generation, and connecting
-// observed services (e.g. actor service) when the container session starts.
-- (void)connect;
+// Prepares the mediator for presenting the container (e.g. generating full page
+// context when `startupState.shouldAutoSubmit` is set) and notifies `delegate`
+// when ready for presentation.
+- (void)prepareForPresentation;
+
+// Configures the initial UI state, requests page context generation, and
+// connects observed services (e.g. actor service) once the container has been
+// presented.
+- (void)didPresentContainer;
 
 // Disconnects raw pointers owned by the mediator and dismisses handlers.
 // Handles all the cleanup that needs to happen before mediator dealloc.
@@ -151,7 +166,7 @@ class GeminiSharedTabsDelegate;
 // floaty is already invoked.
 - (void)updateWithStartupState:(GeminiStartupState*)startupState;
 
-// Propagates active page context and shared tabs from `sharedTabsDelegate` to
+// Propagates active page context and shared tabs from `sharedTabsManager` to
 // the provider.
 - (void)propagatePageContext:(GeminiPageContext*)pageContext;
 

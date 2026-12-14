@@ -27,10 +27,10 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_context_service.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_context_service_factory.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_panel_controller.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
 #include "components/contextual_search/contextual_search_types.h"
@@ -316,6 +316,19 @@ void ContextualTasksExtensionHandler::RemoveLensCrop() {
   }
 }
 
+void ContextualTasksExtensionHandler::OpenDogfoodFeedback() {
+  BrowserWindowInterface* browser = GetBrowserWindowInterface();
+  if (!browser) {
+    return;
+  }
+  const GURL page_url = contextual_tasks::GetFeedbackPageUrl(
+      browser, content::WebContents::FromRenderFrameHost(&render_frame_host()));
+  if (auto* ui_service = contextual_tasks::ContextualTasksUiServiceFactory::
+          GetForBrowserContext(render_frame_host().GetBrowserContext())) {
+    ui_service->OpenDogfoodFeedbackUi(browser, page_url);
+  }
+}
+
 void ContextualTasksExtensionHandler::OnLensThumbnailCreated(
     const std::string& thumbnail_uri) {
   if (auto* user_data = GetOrCreateWebContentsUserData()) {
@@ -332,9 +345,18 @@ void ContextualTasksExtensionHandler::HandleLensButtonClick() {
 
   base::RecordAction(base::UserMetricsAction(
       "ContextualTasks.Composebox.UserAction.LensButtonClicked"));
+  base::UmaHistogramBoolean(
+      "ContextualTasks.Composebox.UserAction.LensButtonClicked", true);
+
+  auto* user_data = GetOrCreateWebContentsUserData();
+  if (user_data) {
+    base::UmaHistogramEnumeration(
+        "ContextualTasks.Composebox.UserAction.LensButtonClicked.PageState",
+        user_data->GetPageState());
+  }
 
   if (auto* controller = GetLensSearchController()) {
-    if (auto* user_data = GetOrCreateWebContentsUserData()) {
+    if (user_data) {
       controller->SetThumbnailCreatedCallback(base::BindRepeating(
           &contextual_tasks::ContextualTasksWebContentsUserData::
               OnLensThumbnailCreated,
@@ -437,6 +459,10 @@ void ContextualTasksExtensionHandler::SetPopupSelection(
 void ContextualTasksExtensionHandler::OpenPopupSelection(
     uint32_t result_sequence_id,
     searchbox::mojom::OmniboxPopupSelectionPtr selection,
+    searchbox::mojom::ActionModifiersPtr modifiers) {}
+void ContextualTasksExtensionHandler::OpenPopupSelectionWithDisposition(
+    uint32_t result_sequence_id,
+    searchbox::mojom::OmniboxPopupSelectionPtr selection,
     ui::mojom::WindowOpenDisposition disposition) {}
 void ContextualTasksExtensionHandler::OnNavigationLikely(
     uint8_t line,
@@ -473,7 +499,8 @@ void ContextualTasksExtensionHandler::GetRecentTabs(
   }
   std::move(callback).Run(ContextualSearchboxHandler::GetRecentTabInfos(
       GetBrowserWindowInterface(), /*max_tab_suggestions=*/std::nullopt,
-      always_include_tab_ids));
+      always_include_tab_ids,
+      /*exclude_page_context_ineligible_tabs=*/true));
 }
 void ContextualTasksExtensionHandler::GetTabPreview(
     int32_t tab_id,

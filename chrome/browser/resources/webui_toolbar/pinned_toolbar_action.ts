@@ -2,21 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// <if expr="_google_chrome">
-import './internal/icons.js';
-// </if>
+import './toolbar_chip_button.js';
+import '/shared/icon_from_table.js';
 
-import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
-
-import type {CrIconButtonElement} from '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {assertNotReachedCase} from '//resources/js/assert.js';
 import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
-import {IconTable} from '/shared/icon_table.js';
 import {getContextMenuPosition, getContextMenuSourceType} from '/shared/toolbar_button.js';
 import type {OverflowMenuItem} from '/shared/toolbar_ui_api.mojom-webui.js';
-import {ContextMenuType, DownloadProgressRingStatus, PinnedToolbarAction} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
+import {ContextMenuType, DownloadProgressRingStatus, PinnedToolbarAction, PinnedToolbarActionEngagedIndicatorStyle} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 import type {PinnedToolbarActionState} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 
 import {BrowserProxyImpl} from './browser_proxy.js';
@@ -25,18 +20,21 @@ import {OverflowableToolbarActionMixin} from './overflowable_toolbar_action_mixi
 import {getCss} from './pinned_toolbar_action.css.js';
 import {getHtml} from './pinned_toolbar_action.html.js';
 import {ToolbarActionMixin} from './toolbar_action_mixin.js';
+import type {ToolbarChipButtonElement} from './toolbar_chip_button.js';
 
 const initialState: PinnedToolbarActionState = {
   action: PinnedToolbarAction.kUnspecified,
   highlighted: false,
   enabled: true,
   activated: false,
+  engagedIndicatorStyle: PinnedToolbarActionEngagedIndicatorStyle.kUnderline,
   tooltip: '',
   accessibilityText: '',
   elementId: null,
   icon: {handleId: 0n},
   progressRing: null,
   badgeNumber: null,
+  iconSizeDelta: 0,
 };
 
 const PinnedToolbarActionElementBase = OverflowableToolbarActionMixin(
@@ -44,7 +42,7 @@ const PinnedToolbarActionElementBase = OverflowableToolbarActionMixin(
 
 export interface PinnedToolbarActionElement {
   $: {
-    button: CrIconButtonElement,
+    button: ToolbarChipButtonElement,
   };
 }
 
@@ -78,8 +76,6 @@ export class PinnedToolbarActionElement extends PinnedToolbarActionElementBase {
 
   accessor poppedOut: boolean = false;
 
-  private iconTable_: IconTable = IconTable.getInstance();
-
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
 
@@ -97,24 +93,6 @@ export class PinnedToolbarActionElement extends PinnedToolbarActionElementBase {
 
   override getElementId(state: PinnedToolbarActionState): string|undefined {
     return state.elementId ?? undefined;
-  }
-
-  protected getIronIcon_(): string|undefined {
-    return this.iconTable_.getIconName(this.state.icon);
-  }
-
-  protected getIconStyle_(): string|undefined {
-    const providedIconUrl = this.iconTable_.getIconMaskUrl(this.state.icon);
-    const providedIconColor = this.iconTable_.getIconColor(this.state.icon);
-    let style = '';
-
-    if (providedIconUrl) {
-      style += `--cr-icon-image: url(${providedIconUrl});`;
-    }
-    if (providedIconColor) {
-      style += `--cr-icon-button-fill-color: ${providedIconColor};`;
-    }
-    return style.length > 0 ? style : undefined;
   }
 
   protected onActionClick_(e: PointerEvent) {
@@ -178,6 +156,32 @@ export class PinnedToolbarActionElement extends PinnedToolbarActionElementBase {
   protected isDormant_(): boolean {
     return this.state.progressRing?.status ===
         DownloadProgressRingStatus.kDormant;
+  }
+
+  protected showUnderlineIndicator_(): boolean {
+    return this.state.activated &&
+        this.state.engagedIndicatorStyle ===
+        PinnedToolbarActionEngagedIndicatorStyle.kUnderline;
+  }
+
+  protected showCircleHighlight_(): boolean {
+    return this.state.activated &&
+        this.state.engagedIndicatorStyle ===
+        PinnedToolbarActionEngagedIndicatorStyle.kCircleHighlight &&
+        !this.state.highlighted && !this.trackedHighlighted;
+  }
+
+  /**
+   * Returns the inline style that shrinks the icon by the action's icon size
+   * delta, matching native PinnedActionToolbarButton::GetIconSize(), or
+   * undefined if the icon should be drawn at the default size.
+   */
+  protected getIconStyle_(): string|undefined {
+    if (!this.state.iconSizeDelta) {
+      return undefined;
+    }
+    return `--pinned-toolbar-action-icon-size-delta: ${
+        this.state.iconSizeDelta}px;`;
   }
 
   private getContextMenuType_(): ContextMenuType {

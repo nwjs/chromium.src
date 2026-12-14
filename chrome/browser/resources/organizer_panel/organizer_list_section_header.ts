@@ -15,6 +15,7 @@ import type {CrIconElement} from '//resources/cr_elements/cr_icon/cr_icon.js';
 import type {CrIconButtonElement} from '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import {MouseHoverableMixinLit} from '//resources/cr_elements/mouse_hoverable_mixin_lit.js';
 import {FocusOutlineManager} from '//resources/js/focus_outline_manager.js';
+import {loadTimeData} from '//resources/js/load_time_data.js';
 import {isRTL} from '//resources/js/util.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
@@ -22,9 +23,22 @@ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import {getCss} from './organizer_list_section_header.css.js';
 import {getHtml} from './organizer_list_section_header.html.js';
 
+// LINT.IfChange(OrganizerSectionMenuOption)
+/**
+ * These values are persisted to logs and should not be renumbered or reused.
+ * See tools/metrics/histograms/metadata/tab/enums.xml.
+ */
+export enum OrganizerSectionMenuOption {
+  SHOW_SOME = 0,
+  SHOW_ALL = 1,
+  COUNT = SHOW_ALL + 1,
+}
+// LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:OrganizerSectionMenuOption)
+
 export interface OrganizerListSectionHeaderElement {
   $: {
     expandButton: CrExpandButtonElement,
+    headerTitle: HTMLElement,
     menu: CrActionMenuElement,
     menuButton: CrIconButtonElement,
     showAllButton: HTMLButtonElement,
@@ -71,6 +85,9 @@ export class OrganizerListSectionHeaderElement extends
         notify: true,
         reflect: true,
       },
+      title: {
+        type: String,
+      },
     };
   }
 
@@ -78,6 +95,7 @@ export class OrganizerListSectionHeaderElement extends
   accessor expanded: boolean = false;
   protected accessor menuOpen_: boolean = false;
   accessor showAll: boolean = false;
+  override accessor title: string = '';
 
   override firstUpdated(changedProperties: PropertyValues<this>) {
     super.firstUpdated(changedProperties);
@@ -87,8 +105,23 @@ export class OrganizerListSectionHeaderElement extends
     FocusOutlineManager.forDocument(document);
   }
 
+  override updated(changedProperties: PropertyValues<this>) {
+    super.updated(changedProperties);
+    if (changedProperties.has('disabled')) {
+      if (this.disabled) {
+        this.setAttribute('tabindex', '0');
+      } else {
+        this.removeAttribute('tabindex');
+      }
+    }
+  }
+
   override focus() {
-    this.$.expandButton.focus();
+    if (this.disabled) {
+      super.focus();
+    } else {
+      this.$.expandButton.focus();
+    }
   }
 
   focusMenuButton() {
@@ -99,6 +132,11 @@ export class OrganizerListSectionHeaderElement extends
     return this.expanded && !this.disabled;
   }
 
+  protected getMenuAriaLabel_(): string {
+    return this.title ? loadTimeData.getStringF('sectionOptions', this.title) :
+                        loadTimeData.getString('options');
+  }
+
   protected onExpandButtonKeydown_(e: KeyboardEvent) {
     const isRtl = isRTL();
     const forwardKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
@@ -106,7 +144,7 @@ export class OrganizerListSectionHeaderElement extends
 
     if (e.key === forwardKey) {
       if (!this.disabled && !this.expanded) {
-        this.expanded = true;
+        this.setExpandedFromUser_(true);
         e.preventDefault();
         e.stopPropagation();
       }
@@ -115,7 +153,7 @@ export class OrganizerListSectionHeaderElement extends
 
     if (e.key === backwardKey) {
       if (!this.disabled && this.expanded) {
-        this.expanded = false;
+        this.setExpandedFromUser_(false);
         e.preventDefault();
         e.stopPropagation();
       }
@@ -150,7 +188,18 @@ export class OrganizerListSectionHeaderElement extends
   }
 
   protected onExpandedChanged_(e: CustomEvent<{value: boolean}>) {
-    this.expanded = e.detail.value;
+    if (this.disabled || this.expanded === e.detail.value) {
+      return;
+    }
+    this.setExpandedFromUser_(e.detail.value);
+  }
+
+  private setExpandedFromUser_(expanded: boolean) {
+    this.expanded = expanded;
+    chrome.metricsPrivate.recordUserAction(
+        expanded ? 'OrganizerPanel.ExpandSection' :
+                   'OrganizerPanel.CollapseSection');
+    this.fire('toggle-action', {expanded});
   }
 
   protected onMenuButtonClick_(e: Event) {
@@ -168,11 +217,13 @@ export class OrganizerListSectionHeaderElement extends
   protected onShowSomeClick_() {
     this.$.menu.close();
     this.showAll = false;
+    this.fire('menu-action', {option: OrganizerSectionMenuOption.SHOW_SOME});
   }
 
   protected onShowAllClick_() {
     this.$.menu.close();
     this.showAll = true;
+    this.fire('menu-action', {option: OrganizerSectionMenuOption.SHOW_ALL});
   }
 }
 

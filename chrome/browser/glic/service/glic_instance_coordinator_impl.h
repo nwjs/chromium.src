@@ -90,7 +90,6 @@ class GlicInstanceCoordinatorImpl
   GlicKeyedService* service() { return service_; }
 
   // GlicInstanceImpl::InstanceCoordinatorDelegate implementation
-  void OnInstanceWillAwaken() override;
   void OnInstanceVisibilityChanged(GlicInstanceImpl* instance,
                                    bool is_showing) override;
   void OnInstanceActivationChanged(GlicInstanceImpl* instance,
@@ -215,6 +214,10 @@ class GlicInstanceCoordinatorImpl
   GlicInstanceImpl* GetInstanceWithFloaty() const;
 
   // Testing support.
+  // Returns the Android native FRE routing outcome for an invocation.
+  static NativeFreSelectionOutcome GetNativeFreSelectionOutcomeForTesting(
+      const GlicInvokeOptions& options,
+      Profile* profile);
   void SetWarmingEnabledForTesting(bool warming_enabled);
   GlicWebContentsWarmingPool& GetWebContentsWarmingPoolForTesting();
   std::string DescribeForTesting();

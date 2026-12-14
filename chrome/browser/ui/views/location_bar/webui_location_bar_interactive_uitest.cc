@@ -15,6 +15,7 @@
 #include "chrome/browser/autocomplete/shortcuts_backend_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/preloading/preloading_features.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/accelerator_utils.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -41,8 +42,10 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/shortcuts_backend.h"
 #include "components/omnibox/browser/shortcuts_provider_test_util.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -93,6 +96,9 @@ DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
 DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<bool>,
                                     kAIMWebContentsHidden);
 
+// The AIM hint, which starts with a tab key symbol.
+constexpr char16_t kAimHint[] = u"\u21E5 Press tab then enter to ask AI Mode";
+
 const WebContentsInteractionTestUtil::DeepQuery kOmniboxInputDeepQuery = {
     "toolbar-app", "location-bar", "readonly-omnibox", "#textInput", "#input"};
 const WebContentsInteractionTestUtil::DeepQuery kFullPopupInputDeepQuery = {
@@ -102,6 +108,9 @@ const WebContentsInteractionTestUtil::DeepQuery kAimPopupInputDeepQuery = {
     "omnibox-aim-app", "#composebox", "#composeboxInput", "#input"};
 const WebContentsInteractionTestUtil::DeepQuery kOmniboxAdditionalText = {
     "toolbar-app", "location-bar", "readonly-omnibox", "#additionalText"};
+const WebContentsInteractionTestUtil::DeepQuery kFullPopupAdditionalText = {
+    "omnibox-full-app", "omnibox-popup-searchbox", "cr-searchbox-input",
+    "#additionalText"};
 const WebContentsInteractionTestUtil::DeepQuery kOmniboxInlineAutocomplete = {
     "toolbar-app", "location-bar", "readonly-omnibox", "#inlineAutocomplete"};
 const WebContentsInteractionTestUtil::DeepQuery kSearchKeywordText = {
@@ -354,6 +363,14 @@ class WebUILocationBarInteractiveUiTest
     }
   }
 
+  const WebContentsInteractionTestUtil::DeepQuery& AdditionalText() {
+    if (mode() == Mode::kFull) {
+      return kFullPopupAdditionalText;
+    } else {
+      return kOmniboxAdditionalText;
+    }
+  }
+
   WebContentsInteractionTestUtil::DeepQuery DropdownContent() {
     if (mode() == Mode::kFull) {
       return WebContentsInteractionTestUtil::DeepQuery(
@@ -408,7 +425,7 @@ class WebUILocationBarInteractiveUiTest
               ->toolbar()
               ->location_bar());
       return location_bar->GetOmniboxPopupView()
-          ->presenter()
+          ->popup_host()
           ->GetWebUIContent();
     });
   }
@@ -674,10 +691,20 @@ class WebUILocationBarInteractiveUiTest
     return WaitForStateChange(webview, text_matches);
   }
 
-  auto WaitTillOmniboxViewPlaceholder(std::u16string_view expected_text) {
+  auto CheckAimHintImpressions(int expected_impressions) {
+    return CheckResult(
+        [this]() {
+          return browser()->GetProfile()->GetPrefs()->GetInteger(
+              omnibox::kAimHintTotalImpressions);
+        },
+        expected_impressions);
+  }
+
+  auto WaitTillOmniboxViewPlaceholder(std::u16string_view expected_text,
+                                      View view = View::kEditable) {
     auto webview = kWebUIToolbarId;
     auto query = kOmniboxInputDeepQuery;
-    if (mode() == Mode::kFull) {
+    if (mode() == Mode::kFull && view == View::kEditable) {
       webview = kClassicPopupWebViewId;
       query = kFullPopupInputDeepQuery;
     }
@@ -720,9 +747,15 @@ class WebUILocationBarInteractiveUiTest
 
     WebContentsInteractionTestUtil::StateChange text_matches;
     text_matches.event = kAdditionalTextOK;
-    text_matches.where = kOmniboxAdditionalText;
-    text_matches.test_function = content::JsReplace(kTemplate, expected_text);
-    return WaitForStateChange(kWebUIToolbarId, text_matches);
+    text_matches.where = AdditionalText();
+    if (mode() == Mode::kFull && expected_text.empty()) {
+      // With full, empty additional text just doesn't get an element.
+      text_matches.type =
+          WebContentsInteractionTestUtil::StateChange::Type::kDoesNotExist;
+    } else {
+      text_matches.test_function = content::JsReplace(kTemplate, expected_text);
+    }
+    return WaitForStateChange(InputWebContents(), text_matches);
   }
 
   // This checks for inline completion rendered as selection.
@@ -1127,6 +1160,49 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, TabAIButton) {
   EXPECT_THAT(url.GetQuery(), testing::HasSubstr("aep="));
 }
 
+// Test that tabbing from the empty omnibox to the AIM button, with no
+// suggestions showing, shows the default search engine placeholder in the full
+// popup's input, like the Views omnibox does when the AIM button takes focus
+// away from it.
+IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
+                       TabAIButtonShowsPlaceholder) {
+  if (mode() != Mode::kFull) {
+    GTEST_SKIP() << "Only the full popup hosts the input and the AIM button.";
+  }
+  const WebContentsInteractionTestUtil::DeepQuery kSearchbox = {
+      "omnibox-full-app", "omnibox-popup-searchbox"};
+  const char kPlaceholderVisibility[] =
+      "(el) => getComputedStyle(el, '::placeholder').visibility";
+
+  RunTestSequence(
+      InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
+      InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
+      HandleAutofocus(), WaitTillOmniboxViewText("about:blank"),
+      WaitTillOmniboxViewFocus(),
+      WaitTillOmniboxViewSelection("about:blank", gfx::Range(11, 0)),
+      // Delete everything.
+      InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_DELETE)),
+      WaitTillOmniboxViewText(""),
+      // The focused, empty input shows the AIM hint.
+      WaitTillOmniboxViewPlaceholder(kAimHint),
+      WaitForJsResultAt(InputWebContents(), kFullPopupInputDeepQuery,
+                        kPlaceholderVisibility, "visible"),
+      // With no suggestions, Tab moves focus to the AIM button itself.
+      WaitForJsResultAt(InputWebContents(), kSearchbox,
+                        "(el) => el.dropdownIsVisible", false),
+      InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_TAB)),
+      WaitForJsResultAt(InputWebContents(), AIMButtonOuter(),
+                        "(el) => el.matches(':focus-within')"),
+      // Now the blurred input shows the DSE placeholder.
+      WaitTillOmniboxViewPlaceholder(u"Ask Google or type a URL"),
+      WaitForJsResultAt(InputWebContents(), kFullPopupInputDeepQuery,
+                        kPlaceholderVisibility, "visible"),
+      // Shift+Tab back to the input shows the AIM hint again.
+      InAnyContext(
+          SendKeyPress(InputWebContents(), ui::VKEY_TAB, ui::EF_SHIFT_DOWN)),
+      WaitTillOmniboxViewFocus(), WaitTillOmniboxViewPlaceholder(kAimHint));
+}
+
 // Test that the popup shrinks when the browser window does.
 IN_PROC_BROWSER_TEST_P(WebUILocationBarEagerPopupInteractiveUiTest, Resize) {
   auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
@@ -1306,6 +1382,34 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, InlineSuggestion) {
       WaitTillOmniboxViewText("local.test", View::kStatic));
 }
 
+// See crbug.com/579050376
+IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
+                       InlineSuggestionDelete) {
+  history::HistoryService* history_service =
+      HistoryServiceFactory::GetForProfile(this->browser()->GetProfile(),
+                                           ServiceAccessType::EXPLICIT_ACCESS);
+  GURL url("https://local.test/");
+  history_service->AddPage(url, base::Time::Now(), history::SOURCE_BROWSED);
+  ui_test_utils::WaitForHistoryToLoad(history_service);
+
+  RunTestSequence(InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
+                  InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
+                  EnsureNoPopup(), FocusOmnibox(),
+                  // Shouldn't have a popup visible yet.
+                  EnsureNoPopup(),
+                  // Type some text, it should show up.
+                  EnterText(u"https://local"), WaitForPopupShow(),
+                  WaitTillInlineComplete("https://local", ".test"),
+
+                  // Delete the suggestion with backspace
+                  InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_BACK)),
+                  WaitTillOmniboxViewText("https://local"),
+
+                  // Accept the input.
+                  SendEnter(),
+                  WaitForWebContentsNavigation(kTabId, GURL("https://local")));
+}
+
 // An inline suggestion where the case of one of the characters doesn't match.
 // See crbug.com/571658273
 IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
@@ -1344,10 +1448,6 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
 
 IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
                        FocusLocationNoDefaultSuggestion) {
-  FAILS_IN_MODE(Mode::kFull,
-                "Relies on additional text as a source for sync suggestions;"
-                "see crbug.com/525540275");
-
   auto shortcuts_backend =
       ShortcutsBackendFactory::GetForProfile(browser()->GetProfile());
   if (!shortcuts_backend->initialized()) {
@@ -1376,9 +1476,8 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
   RunTestSequence(
       InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
       InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
-      WaitTillOmniboxViewText("about:blank", View::kStatic),
-      WaitTillOmniboxViewSelection("about:blank", gfx::Range(11, 0),
-                                   View::kStatic),
+      HandleAutofocus(), WaitTillOmniboxViewText("about:blank"),
+      WaitTillOmniboxViewSelection("about:blank", gfx::Range(11, 0)),
       // Unfocus, since we want to test us focusing.
       FocusTab(), NavigateWebContents(kTabId, GURL("https://www.cnn.com/")),
       WaitTillOmniboxViewText("cnn.com", View::kStatic),
@@ -1386,9 +1485,7 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
       // this case).
       SendAccelerator(kBrowserViewElementId, accelerator),
       // Since we are checking for a negative, delay before checking.
-      DoWaitForTime(base::Milliseconds(500)),
-      CheckJsResultAt(kWebUIToolbarId, kOmniboxAdditionalText,
-                      "el => el.textContent === ''"));
+      DoWaitForTime(base::Milliseconds(500)), WaitTillAdditionalText(""));
 }
 
 // Faking composing the way PretendComposeInputMethod does doesn't appear to
@@ -1440,9 +1537,6 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarIMEInteractiveUiTest,
 }
 
 IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, AdditionalText) {
-  FAILS_IN_MODE(Mode::kFull,
-                "No additional text in full, it seems."
-                "See crbug.com/525540275");
   auto shortcuts_backend =
       ShortcutsBackendFactory::GetForProfile(browser()->GetProfile());
   if (!shortcuts_backend->initialized()) {
@@ -1656,7 +1750,6 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, ZeroSuggestNoEnlide) {
 }
 
 IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, Placeholder) {
-  FAILS_IN_MODE(Mode::kFull, "Full doesn't seem to have the AIM placeholder");
   RunTestSequence(
       InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
       InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
@@ -1668,13 +1761,36 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, Placeholder) {
       WaitTillOmniboxViewSelection("about:blank", gfx::Range(11, 0)),
       // Delete everything
       InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_DELETE)),
-      WaitTillOmniboxViewText(""),
-      WaitTillOmniboxViewPlaceholder(
-          u"\u21E5 Press tab then enter to ask AI Mode"),
+      WaitTillOmniboxViewText(""), WaitTillOmniboxViewPlaceholder(kAimHint),
       // Transfer the focus to contents.
       FocusTab(),
       // Now we should get the regular search placeholder, not AIM one.
-      WaitTillOmniboxViewPlaceholder(u"Ask Google or type a URL"));
+      WaitTillOmniboxViewPlaceholder(u"Ask Google or type a URL",
+                                     View::kStatic));
+}
+
+// A click into the omnibox focuses the toolbar's omnibox before the popup's.
+// Only the popup counts an impression of the AIM hint then.
+IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
+                       ClickCountsOneAimHintImpression) {
+  if (mode() != Mode::kFull) {
+    GTEST_SKIP() << "Only the full popup counts the AIM hint's impressions.";
+  }
+  RunTestSequence(
+      InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
+      InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
+      HandleAutofocus(), WaitTillOmniboxViewText("about:blank"),
+      WaitTillOmniboxViewFocus(),
+      WaitTillOmniboxViewSelection("about:blank", gfx::Range(11, 0)),
+      // The autofocused omnibox shows the AIM hint once it's empty.
+      InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_DELETE)),
+      WaitTillOmniboxViewPlaceholder(kAimHint), CheckAimHintImpressions(1),
+      // Blur the omnibox, then click into it.
+      FocusTab(),
+      WaitTillOmniboxViewPlaceholder(u"Ask Google or type a URL",
+                                     View::kStatic),
+      MoveMouseTo(kOmniboxElementId), ClickMouse(), WaitTillOmniboxViewFocus(),
+      WaitTillOmniboxViewPlaceholder(kAimHint), CheckAimHintImpressions(2));
 }
 
 // Click when already focused doesn't select all.
@@ -1787,9 +1903,6 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest,
 // Tests that if initial interaction just selected-all and didn't unelide
 // that moving the caret will unelide.
 IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, UnelideCaretMove) {
-  gfx::Range expected_final_selection =
-      mode() == Mode::kFull ? gfx::Range(0) : gfx::Range(8);
-
   RunTestSequence(
       InstrumentTab(kTabId), WaitForWebContentsReady(kTabId),
       InstrumentNonTabWebView(kWebUIToolbarId, GetToolbarWebView()),
@@ -1807,14 +1920,16 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, UnelideCaretMove) {
       WaitTillOmniboxViewText("local.test"),
       WaitTillOmniboxViewSelection("local.test", gfx::Range(10, 0)),
       // Press left-arrow. This should trigger unelision (and put
-      // the caret after the scheme).
+      // the caret after the scheme, i.e. at the start of the elided URL, in
+      // both modes).
       InAnyContext(SendKeyPress(InputWebContents(), ui::VKEY_LEFT)),
       WaitTillOmniboxViewText("https://local.test"),
-      WaitTillOmniboxViewSelection("", expected_final_selection));
+      WaitTillOmniboxViewSelection("", gfx::Range(8)));
 }
 
 // Test of Ctrl-K focus omnibox + activates default search shortcut.
-IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, FocusSearch) {
+IN_PROC_BROWSER_TEST_P(WebUILocationBarEagerPopupInteractiveUiTest,
+                       FocusSearch) {
   FAILS_IN_MODE(Mode::kFull,
                 "SearchboxHandler::QueryAutocomplete overwrites "
                 "KEYBOARD_SHORTCUT KeywordModeEntryMethod, breaking clearing "
@@ -1850,7 +1965,8 @@ IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, FocusSearch) {
 }
 
 // Test of Ctrl-K focus omnibox when the user has edited the text.
-IN_PROC_BROWSER_TEST_P(WebUILocationBarInteractiveUiTest, FocusSearch2) {
+IN_PROC_BROWSER_TEST_P(WebUILocationBarEagerPopupInteractiveUiTest,
+                       FocusSearch2) {
   ui::Accelerator accelerator;
   EXPECT_TRUE(
       AcceleratorProviderForBrowser(browser())->GetAcceleratorForCommandId(

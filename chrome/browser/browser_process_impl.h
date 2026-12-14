@@ -23,7 +23,7 @@
 #include "base/sequence_checker.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
-#include "chrome/browser/accessibility/accessibility_prefs/android/accessibility_prefs_controller.h"
+#include "chrome/browser/accessibility/accessibility_prefs/accessibility_prefs_controller.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/common/buildflags.h"
 #include "components/keep_alive_registry/keep_alive_state_observer.h"
@@ -56,6 +56,10 @@ class SecureOriginPrefsObserver;
 class SiteIsolationPrefsObserver;
 class SystemNotificationHelper;
 class StartupData;
+
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
 
 #if !BUILDFLAG(IS_CHROMEOS)
 namespace activity_reporter {
@@ -291,7 +295,7 @@ class BrowserProcessImpl : public BrowserProcess,
   void ApplyDefaultBrowserPolicy();
 
   // ApplicationLocaleStorage callback
-  void OnLocaleChanged(const std::string& new_locale);
+  void OnLocaleChanged(const base::i18n::LanguageTag& new_locale);
 
 #if BUILDFLAG(IS_WIN)
   void UpdateProcessIsolationState();
@@ -426,6 +430,13 @@ class BrowserProcessImpl : public BrowserProcess,
 #endif
 
   base::CallbackListSubscription on_locale_changed_callback_subscription_;
+
+  // Copy of the locale stored in ApplicationLocaleStorage, kept in sync by
+  // OnLocaleChanged(). It backs the reference returned by
+  // GetApplicationLocale().
+  // TODO(crbug.com/582886728): Remove once GetApplicationLocale() returns a
+  // base::i18n::LanguageTag.
+  std::string application_locale_;
 
   // Download status updates (like a changing application icon on dock/taskbar)
   // are global per-application. DownloadStatusUpdater does no work in the ctor

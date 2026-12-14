@@ -85,6 +85,7 @@ class D3DVideoDecoderBackend {
                             uint8_t bit_depth,
                             VideoChromaSampling chroma_sampling,
                             int max_decode_requests,
+                            const gpu::GpuDriverBugWorkarounds& gpu_workarounds,
                             MediaLog* media_log) = 0;
 
   virtual std::unique_ptr<D3DTextureWrapper> CreateOutputTextureWrapper(
@@ -109,6 +110,11 @@ class D3DVideoDecoderBackend {
       MediaLog* media_log,
       base::OnceCallback<void(scoped_refptr<D3DPictureBuffer>)>
           init_done_cb) = 0;
+
+  // Releases cached decoder output textures and flushes pending commands on
+  // the device context so released D3D resources are retired before recreating
+  // a decoder wrapper or tearing down the backend.
+  virtual void ReleaseResources() = 0;
 
   // Returns true if standard DXVA HEVC range-extension profiles should be used
   // for `config`.

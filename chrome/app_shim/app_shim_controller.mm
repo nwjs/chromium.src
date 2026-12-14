@@ -6,7 +6,11 @@
 
 #import <Cocoa/Cocoa.h>
 #include <mach/message.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
 
+#include <iterator>
 #include <utility>
 
 #include "base/allocator/partition_alloc_support.h"
@@ -58,13 +62,13 @@
 #include "components/variations/variations_switches.h"
 #include "content/public/browser/remote_cocoa.h"
 #include "crypto/hash.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/platform/named_platform_channel.h"
 #include "mojo/public/cpp/platform/platform_channel.h"
 #include "ui/accelerated_widget_mac/window_resize_helper_mac.h"
 #import "ui/base/cocoa/macos27_sdk.h"
 #include "ui/base/l10n/l10n_util.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/image/image.h"
 
@@ -140,11 +144,6 @@ constexpr base::TimeDelta kPollTimeoutSeconds = base::Seconds(60);
 // ready.
 constexpr base::TimeDelta kPollPeriodMsec = base::Milliseconds(100);
 
-// The maximum amount of time to wait for launch files or URLs to be delivered
-// before connecting to Chrome, if the OS indicated this was not a default
-// launch.
-constexpr base::TimeDelta kLaunchFilesOrUrlsTimeout = base::Seconds(2);
-
 // Helper that keeps stops another sequence from executing any code while this
 // object is alive. The constructor waits for the other thread to be blocked,
 // while the destructor signals the other thread to continue running again.
@@ -183,6 +182,33 @@ class ScopedSynchronizeThreads {
 
 AppShimController::TestDelegate* g_test_delegate = nullptr;
 bool g_disable_notification_service_for_testing = false;
+
+// Returns true if the process with `pid` is known to have exited (no longer in
+// the process table, a zombie, or currently exiting). Returns false if the
+// process is still alive or its state cannot be determined.
+bool IsProcessDeadOrExiting(pid_t pid) {
+  if (pid <= 0) {
+    return false;
+  }
+  struct kinfo_proc info = {};
+  size_t length = sizeof(info);
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+  if (sysctl(mib, std::size(mib), &info, &length, nullptr, 0) < 0) {
+    static bool logged_failure = false;
+    if (!logged_failure) {
+      logged_failure = true;
+      PLOG(WARNING) << "sysctl(KERN_PROC_PID) failed for PID " << pid;
+    }
+    return false;
+  }
+  if (length == 0) {
+    return true;
+  }
+  if (length < sizeof(info)) {
+    return false;
+  }
+  return info.kp_proc.p_stat == SZOMB || (info.kp_proc.p_flag & P_WEXIT);
+}
 
 }  // namespace
 
@@ -307,10 +333,10 @@ void AppShimController::PreInitFeatureState(
       {"AppShimLaunchChromeSilently", "AppShimNotificationAttribution",
        "CacheGurlSchemeIsHttpOrHttpsResult", "DcheckIsFatal",
        "DisallowSpaceCharacterInURLHostParsing", "LRUCacheMemoryConsumer",
-       "NonSpecialLeadingSlashHandling", "PreservePercentEncodedDotInPath",
-       "UseIDNAContextJRules", "MojoBindingsInlineSLS", "MojoIpczMemV2",
-       "MojoFixGeometricBufferGrowth", "MojoFixGeometricBufferGrowth2",
-       "UseAdHocSigningForWebAppShims", "UseNSURLDataForGURLConversion",
+       "MemoryConsumerModeOverrides", "NonSpecialLeadingSlashHandling",
+       "PreservePercentEncodedDotInPath", "UseIDNAContextJRules",
+       "MojoBindingsInlineSLS", "MojoIpczMemV2", "MojoFixGeometricBufferGrowth",
+       "MojoFixGeometricBufferGrowth2", "UseNSURLDataForGURLConversion",
        "SonomaAccessibilityActivationRefinements", "FeatureParamWithCache",
        "UseMachVouchers"});
 }
@@ -350,34 +376,11 @@ void AppShimController::FinalizeFeatureState(
 }
 
 void AppShimController::OnAppFinishedLaunching(
-    bool launched_by_notification_action,
-    bool is_default_launch) {
+    bool launched_by_notification_action) {
   DCHECK_EQ(init_state_, InitState::kWaitingForAppToFinishLaunch);
+  init_state_ = InitState::kWaitingForChromeReady;
   launched_by_notification_action_ = launched_by_notification_action;
 
-  // If this launch was not a default launch (e.g. the app was launched by the
-  // OS to open files or URLs), but neither OpenFiles nor OpenUrls has been
-  // called yet, wait briefly for those events to be delivered via AppleEvents
-  // before connecting to Chrome.
-  if (!is_default_launch && launch_files_.empty() && launch_urls_.empty()) {
-    init_state_ = InitState::kWaitingForLaunchFilesOrUrls;
-    launch_files_or_urls_timeout_.Reset(base::BindOnce(
-        &AppShimController::StartChromeConnection, base::Unretained(this)));
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, launch_files_or_urls_timeout_.callback(),
-        kLaunchFilesOrUrlsTimeout);
-    return;
-  }
-
-  StartChromeConnection();
-}
-
-void AppShimController::StartChromeConnection() {
-  DCHECK(init_state_ == InitState::kWaitingForAppToFinishLaunch ||
-         init_state_ == InitState::kWaitingForLaunchFilesOrUrls ||
-         init_state_ == InitState::kWaitingForChromeReady);
-  launch_files_or_urls_timeout_.Cancel();
-  init_state_ = InitState::kWaitingForChromeReady;
   if (FindOrLaunchChrome()) {
     // Start polling to see if Chrome is ready to connect.
     PollForChromeReady(kPollTimeoutSeconds);
@@ -400,9 +403,10 @@ bool AppShimController::FindOrLaunchChrome() {
         app_mode::kLaunchedByChromeProcessId);
 
     int chrome_pid;
-    if (!base::StringToInt(chrome_pid_string, &chrome_pid)) {
+    if (!base::StringToInt(chrome_pid_string, &chrome_pid) || chrome_pid <= 0) {
       LOG(FATAL) << "Invalid PID: " << chrome_pid_string;
     }
+    launched_by_chrome_pid_ = chrome_pid;
 
     chrome_to_connect_to_ = [NSRunningApplication
         runningApplicationWithProcessIdentifier:chrome_pid];
@@ -419,12 +423,25 @@ bool AppShimController::FindOrLaunchChrome() {
         }
       }
       if (!chrome_to_connect_to_) {
+        // If the launching Chrome process has already exited (or is exiting),
+        // exit cleanly rather than crashing. Keep LOG(FATAL) if the process
+        // still exists so AppKit lookup failures (crbug.com/40261534) are not
+        // masked.
+        if (IsProcessDeadOrExiting(chrome_pid)) {
+          LOG(WARNING) << "Chrome instance with PID " << chrome_pid
+                       << " exited before connecting.";
+          [NSApp terminate:nil];
+          return false;
+        }
         LOG(FATAL) << "Failed to open process with PID: " << chrome_pid;
       }
     }
-    if (chrome_to_connect_to_.terminated) {
-      LOG(FATAL) << "Process with PID " << chrome_pid
-                 << " has already terminated.";
+    if (chrome_to_connect_to_.terminated ||
+        IsProcessDeadOrExiting(chrome_pid)) {
+      LOG(WARNING) << "Process with PID " << chrome_pid
+                   << " has already terminated.";
+      [NSApp terminate:nil];
+      return false;
     }
 
     return true;
@@ -539,18 +556,20 @@ void AppShimController::PollForChromeReady(
     const base::TimeDelta& time_until_timeout) {
   // If the Chrome process we planned to connect to is not running anymore,
   // quit.
-  if (chrome_to_connect_to_ && chrome_to_connect_to_.terminated) {
+  if (chrome_to_connect_to_ &&
+      (chrome_to_connect_to_.terminated ||
+       (launched_by_chrome_pid_ &&
+        IsProcessDeadOrExiting(*launched_by_chrome_pid_)))) {
     if (chrome_launched_by_app_) {
       LOG(FATAL) << "Running chrome instance launched by shim terminated "
                     "before connecting.";
-    } else if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-                   app_mode::kLaunchedByChromeProcessId)) {
+    } else if (launched_by_chrome_pid_) {
       // This shim was launched by Chrome, and that Chrome terminated before
       // the shim could connect to it (e.g. because Chrome was shutting down).
-      // Kept separate from the case below so the two can be told apart in
-      // crash reports.
-      LOG(FATAL) << "Chrome instance that launched this shim terminated "
-                    "before connecting.";
+      LOG(WARNING) << "Chrome instance that launched this shim terminated "
+                      "before connecting.";
+      [NSApp terminate:nil];
+      return;
     } else {
       LOG(FATAL) << "Running chrome instance terminated before connecting.";
     }
@@ -596,6 +615,9 @@ void AppShimController::PollForChromeReady(
   // Otherwise, try again after a brief delay.
   if (time_until_timeout < kPollPeriodMsec)
     LOG(FATAL) << "Timed out waiting for running chrome instance to be ready.";
+  if (g_test_delegate) {
+    g_test_delegate->OnPollForChromeReady();
+  }
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(&AppShimController::PollForChromeReady,
@@ -773,6 +795,21 @@ void AppShimController::OnShimConnectedResponse(
     [NSApp terminate:nil];
     return;
   }
+  // While the constructor should have created the `notification_service_`
+  // instance already, it is possible that the base::FeatureList state at the
+  // time did not match the current Chrome state, so make sure to create the
+  // service now if it wasn't created already.
+  if (!notification_service_ && ShouldCreateNotificationServiceUN()) {
+    CHECK(notification_action_handler_remote_);
+    notification_service_ =
+        std::make_unique<mac_notifications::MacNotificationServiceUN>(
+            std::move(notification_action_handler_remote_),
+            base::BindRepeating(
+                &AppShimController::NotificationPermissionStatusChanged,
+                base::Unretained(this)),
+            UNUserNotificationCenter.currentNotificationCenter);
+  }
+
   shim_receiver_.Bind(std::move(app_shim_receiver),
                       ui::WindowResizeHelperMac::Get()->task_runner());
   shim_receiver_.set_disconnect_with_reason_handler(
@@ -818,8 +855,43 @@ void AppShimController::CreateCommandDispatcherForWidget(uint64_t widget_id) {
   }
 }
 
-void AppShimController::SetBadgeLabel(const std::string& badge_label) {
+void AppShimController::SetBadgeLabel(const std::string& badge_label,
+                                      SetBadgeLabelCallback callback) {
   NSApp.dockTile.badgeLabel = base::SysUTF8ToNSString(badge_label);
+  if (!notification_service_un()) {
+    std::move(callback).Run(
+        chrome::mojom::AppShimBadgeResult::kNoPermissionService);
+    return;
+  }
+  notification_service_un()->SynchronizePermissionStatus(
+      base::BindOnce([](mac_notifications::mojom::PermissionStatus status,
+                        bool badge_enabled) {
+        BadgeUpdateOSStatus os_status;
+        switch (status) {
+          case mac_notifications::mojom::PermissionStatus::kNotDetermined:
+            os_status = BadgeUpdateOSStatus::kNotDetermined;
+            break;
+          case mac_notifications::mojom::PermissionStatus::kPromptPending:
+            os_status = BadgeUpdateOSStatus::kPromptPending;
+            break;
+          case mac_notifications::mojom::PermissionStatus::kDenied:
+            os_status = BadgeUpdateOSStatus::kDenied;
+            break;
+          case mac_notifications::mojom::PermissionStatus::kGranted:
+            os_status = badge_enabled
+                            ? BadgeUpdateOSStatus::kGranted
+                            : BadgeUpdateOSStatus::kGrantedBadgeDisabled;
+            break;
+        }
+        base::UmaHistogramEnumeration(
+            "Notifications.Permissions.AppShim.BadgeUpdateOSStatus", os_status);
+        return os_status == BadgeUpdateOSStatus::kGranted
+                   ? chrome::mojom::AppShimBadgeResult::kSuccess
+                   : chrome::mojom::AppShimBadgeResult::kBlockedByOSPermission;
+      })
+          .Then(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+              std::move(callback),
+              chrome::mojom::AppShimBadgeResult::kNoPermissionService)));
 }
 
 void AppShimController::UpdateProfileMenu(
@@ -883,6 +955,12 @@ void AppShimController::RequestNotificationPermission(
   notification_service_un()->RequestPermission(std::move(callback));
 }
 
+void AppShimController::SynchronizeNotificationPermissionStatus() {
+  if (auto* service = notification_service_un()) {
+    service->SynchronizePermissionStatus();
+  }
+}
+
 void AppShimController::BindNotificationService(
     mojo::PendingReceiver<mac_notifications::mojom::MacNotificationService>
         service,
@@ -895,20 +973,6 @@ void AppShimController::BindNotificationService(
   // UNUserNotification API (and not support notification attribution on other
   // platforms at all).
   if (WebAppIsAdHocSigned()) {
-    // While the constructor should have created the `notification_service_`
-    // instance already, it is possible that the base::FeatureList state at the
-    // time did not match the current Chrome state, so make sure to create the
-    // service now if it wasn't created already.
-    if (!notification_service_ && ShouldCreateNotificationServiceUN()) {
-      CHECK(notification_action_handler_remote_);
-      notification_service_ =
-          std::make_unique<mac_notifications::MacNotificationServiceUN>(
-              std::move(notification_action_handler_remote_),
-              base::BindRepeating(
-                  &AppShimController::NotificationPermissionStatusChanged,
-                  base::Unretained(this)),
-              UNUserNotificationCenter.currentNotificationCenter);
-    }
     if (notification_service_un()) {
       // Note that `handler` as passed in to this method is ignored.
       // Notification actions instead will be dispatched to the app-shim scoped
@@ -959,15 +1023,8 @@ void AppShimController::SetUserAttention(
 }
 
 void AppShimController::OpenFiles(const std::vector<base::FilePath>& files) {
-  if (init_state_ < InitState::kHasSentOnShimConnected) {
-    launch_files_.insert(launch_files_.end(), files.begin(), files.end());
-    if (init_state_ == InitState::kWaitingForLaunchFilesOrUrls) {
-      launch_files_or_urls_timeout_.Cancel();
-      init_state_ = InitState::kWaitingForChromeReady;
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&AppShimController::StartChromeConnection,
-                                    base::Unretained(this)));
-    }
+  if (init_state_ == InitState::kWaitingForAppToFinishLaunch) {
+    launch_files_ = files;
   } else {
     host_->FilesOpened(files);
   }
@@ -983,15 +1040,8 @@ void AppShimController::ProfileMenuItemSelected(uint32_t index) {
 }
 
 void AppShimController::OpenUrls(const std::vector<GURL>& urls) {
-  if (init_state_ < InitState::kHasSentOnShimConnected) {
-    launch_urls_.insert(launch_urls_.end(), urls.begin(), urls.end());
-    if (init_state_ == InitState::kWaitingForLaunchFilesOrUrls) {
-      launch_files_or_urls_timeout_.Cancel();
-      init_state_ = InitState::kWaitingForChromeReady;
-      base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(&AppShimController::StartChromeConnection,
-                                    base::Unretained(this)));
-    }
+  if (init_state_ == InitState::kWaitingForAppToFinishLaunch) {
+    launch_urls_ = urls;
   } else {
     host_->UrlsOpened(urls);
   }
@@ -999,8 +1049,7 @@ void AppShimController::OpenUrls(const std::vector<GURL>& urls) {
 
 void AppShimController::CommandFromDock(uint32_t index) {
   DCHECK(0 <= index && index < dock_menu_items_.size());
-  DCHECK(init_state_ != InitState::kWaitingForAppToFinishLaunch &&
-         init_state_ != InitState::kWaitingForLaunchFilesOrUrls);
+  DCHECK(init_state_ != InitState::kWaitingForAppToFinishLaunch);
 
   [NSApp activateIgnoringOtherApps:YES];
   host_->OpenAppWithOverrideUrl(dock_menu_items_[index]->url);
@@ -1019,10 +1068,8 @@ void AppShimController::CommandDispatch(int command_id) {
 
 NSMenu* AppShimController::GetApplicationDockMenu() {
   if (init_state_ == InitState::kWaitingForAppToFinishLaunch ||
-      init_state_ == InitState::kWaitingForLaunchFilesOrUrls ||
-      dock_menu_items_.size() == 0) {
+      dock_menu_items_.size() == 0)
     return nullptr;
-  }
 
   NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
 

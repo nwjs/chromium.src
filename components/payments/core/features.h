@@ -39,10 +39,6 @@ BASE_DECLARE_FEATURE(kDelayNativePaymentAppScrimShow);
 // Used to reject the apps with partial delegation.
 BASE_DECLARE_FEATURE(kEnforceFullDelegation);
 
-// If enabled, the GooglePayPaymentApp handles communications between the native
-// GPay app and the browser for dynamic updates on shipping and payment data.
-BASE_DECLARE_FEATURE(kGPayAppDynamicUpdate);
-
 // Approach for discovering available Secure Payment Confirmation credentials.
 // Different platforms use different approaches, due to differing capabilities
 // of the authenticators in use by SPC.
@@ -115,14 +111,18 @@ BASE_DECLARE_FEATURE(kThreeDSecureTelemetry);
 // Used to control whether 3D-Secure telemetry is collected on iOS.
 BASE_DECLARE_FEATURE(kThreeDSecureTelemetryForIos);
 
-// Used to control whether modal dialogs triggered from a web-based payment
-// handler are parented to the Payment Request dialog widget native view
-// instead of the browser tab.
-BASE_DECLARE_FEATURE(kPaymentHandlerModalDialogHost);
-
 // Used to enforce Local Network Access (LNA) for payment requests by setting
 // the client security state on the resource request.
 BASE_DECLARE_FEATURE(kPaymentRequestEnforceLNAWithClientSecurityState);
+
+// Used to control whether user-initiated browser reloads on non-error
+// documents reset the once-per-navigation activationless PaymentRequest.show()
+// allowance.
+BASE_DECLARE_FEATURE(kPaymentRequestResetActivationlessShowOnReload);
+
+// Used to control whether the Page Info icon in Payment Handler dialog headers
+// follows the HTML head <meta name="theme-color">.
+BASE_DECLARE_FEATURE(kPaymentHandlerPageInfoThemeColor);
 
 }  // namespace features
 }  // namespace payments

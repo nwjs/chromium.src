@@ -89,7 +89,6 @@
 #include "extensions/renderer/script_injection_manager.h"
 #include "extensions/renderer/service_worker_data.h"
 #include "extensions/renderer/shared_l10n_map.h"
-#include "extensions/renderer/static_v8_external_one_byte_string_resource.h"
 #include "extensions/renderer/trace_util.h"
 #include "extensions/renderer/v8_helpers.h"
 #include "extensions/renderer/worker_script_context_set.h"
@@ -864,9 +863,9 @@ void Dispatcher::WillDestroyServiceWorkerContextOnWorkerThread(
           service_worker_scope, service_worker_version_id, thread_id,
           service_worker_token);
     }
-    // Note: we have to remove the context (and thus perform invalidation on
-    // the native handlers) prior to removing the worker data, which destroys
-    // the associated bindings system.
+    // Note: Invalidate the context (and its native handlers) before detaching
+    // the worker data. Both stay alive until the worker thread stops; see
+    // `WorkerThreadDispatcher::RemoveWorkerData()`.
     g_worker_script_context_set.Get().Remove(v8_context, script_url);
     WorkerThreadDispatcher::Get()->RemoveWorkerData(service_worker_version_id);
 

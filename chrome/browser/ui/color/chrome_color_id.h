@@ -198,9 +198,6 @@
   E_CPONLY(kColorExtensionsMenuSecondaryText) \
   /* Extension manager WebUI colors. */ \
   E_CPONLY(kColorExtensionManagerHighlightText) \
-  /* Feature first run dialog colors. */ \
-  E_CPONLY(kColorFeatureFirstRunInfoContainerBackground) \
-  E_CPONLY(kColorFeatureFirstRunIconColor) \
   /* Feature Promo bubble colors. */ \
   E_CPONLY(kColorFeaturePromoBubbleBackground) \
   E_CPONLY(kColorFeaturePromoBubbleButtonBorder) \
@@ -315,8 +312,6 @@
   E_CPONLY(kColorTabStripControlButtonInkDropFrameInactive) \
   E_CPONLY(kColorTabStripControlButtonInkDropRipple) \
   E_CPONLY(kColorTabStripControlButtonInkDropRippleFrameInactive) \
-  E_CPONLY(kColorTabStripScrollButtonBackground) \
-  E_CPONLY(kColorTabStripScrollButtonIcon) \
   /* New tab button colors for ChromeRefresh.*/ \
   /* TODO (crbug.com/40883407) remove when theming works */ \
   E_CPONLY(kColorNewTabButtonCRForegroundFrameActive) \
@@ -345,8 +340,26 @@
   E_CPONLY(kColorNewTabPageActionChipTextTitle) \
   E_CPONLY(kColorNewTabPageActionChipDeepSearchIcon) \
   E_CPONLY(kColorNewTabPageThreadsRailBackground) \
-  E_CPONLY(kColorNewTabPageThreadsRailPrimaryFont) \
+  E_CPONLY(kColorNewTabPageThreadsRailBrandPrimaryFont) \
+  E_CPONLY(kColorNewTabPageThreadsRailBrandSecondaryFont) \
+  E_CPONLY(kColorNewTabPageThreadsRailContainerBackground) \
+  E_CPONLY(kColorNewTabPageThreadsRailDivider) \
+  E_CPONLY(kColorNewTabPageThreadsRailFlyoutMenuBackground) \
   E_CPONLY(kColorNewTabPageThreadsRailHoverBackground) \
+  E_CPONLY(kColorNewTabPageThreadsRailLoaderBase) \
+  E_CPONLY(kColorNewTabPageThreadsRailLoaderHighlight) \
+  E_CPONLY(kColorNewTabPageThreadsRailMenuOpenBackground) \
+  E_CPONLY(kColorNewTabPageThreadsRailPrimary) \
+  E_CPONLY(kColorNewTabPageThreadsRailPrimaryFont) \
+  E_CPONLY(kColorNewTabPageThreadsRailScrim) \
+  E_CPONLY(kColorNewTabPageThreadsRailScrollbarThumb) \
+  E_CPONLY(kColorNewTabPageThreadsRailSecondaryFont) \
+  E_CPONLY(kColorNewTabPageThreadsRailSelectedBackground) \
+  E_CPONLY(kColorNewTabPageThreadsRailSurfaceContainer) \
+  E_CPONLY(kColorNewTabPageThreadsRailSurfaceContainerHigh) \
+  E_CPONLY(kColorNewTabPageThreadsRailSurfaceContainerHighest) \
+  E_CPONLY(kColorNewTabPageThreadsRailTooltipContainer) \
+  E_CPONLY(kColorNewTabPageThreadsRailUpdateDot) \
   E_CPONLY(kColorNewTabPageChipBackground) \
   E_CPONLY(kColorNewTabPageChipForeground) \
   E_CPONLY(kColorNewTabPageComposeboxSubmitButtonBackground) \
@@ -475,6 +488,7 @@
   /* Omnibox colors. */ \
   E_CPONLY(kColorOmniboxActionIcon) \
   E_CPONLY(kColorOmniboxActionIconHover) \
+  E_CPONLY(kColorOmniboxActionIconInactive) \
   E_CPONLY(kColorOmniboxAnswerIconGM3Background) \
   E_CPONLY(kColorOmniboxAnswerIconGM3Foreground) \
   E_CPONLY(kColorOmniboxBubbleOutline) \
@@ -506,6 +520,7 @@
   E_CPONLY(kColorOmniboxIconBackgroundTonal) \
   E_CPONLY(kColorOmniboxIconForeground) \
   E_CPONLY(kColorOmniboxIconForegroundTonal) \
+  E_CPONLY(kColorOmniboxIconForegroundTonalInactive) \
   E_CPONLY(kColorOmniboxIconHover) \
   E_CPONLY(kColorOmniboxIconPressed) \
   E_CPONLY(kColorOmniboxIntentChipBackground) \
@@ -874,6 +889,7 @@
   E_CPONLY(kColorScreenshotCapturedImageBackground) \
   E_CPONLY(kColorScreenshotCapturedImageBorder) \
   /* Settings columned section colors. */ \
+  E_CPONLY(kColorSettingsColumnedSectionBackground) \
   E_CPONLY(kColorSettingsColumnedSectionDescriptionHeader) \
   /* Settings info card colors. */ \
   E_CPONLY(kColorSettingsInfoCardBackground) \
@@ -1073,6 +1089,10 @@
   E_CPONLY(kColorTabGroupTabStripFrameInactivePurple) \
   E_CPONLY(kColorTabGroupTabStripFrameInactiveCyan) \
   E_CPONLY(kColorTabGroupTabStripFrameInactiveOrange) \
+  E_CPONLY(kColorTabGroupEphemeralHeaderBackgroundFrameActive) \
+  E_CPONLY(kColorTabGroupEphemeralHeaderBackgroundFrameInactive) \
+  E_CPONLY(kColorTabGroupEphemeralHeaderForegroundFrameActive) \
+  E_CPONLY(kColorTabGroupEphemeralHeaderForegroundFrameInactive) \
   E_CPONLY(kColorTabStrokeFrameActive) \
   E_CPONLY(kColorTabStrokeFrameInactive) \
   E_CPONLY(kColorTabstripScrollContainerShadow) \
@@ -1151,7 +1171,6 @@
   E_CPONLY(kColorToolbarButtonText) \
   E_CPONLY(kColorToolbarCloseButtonBackgroundDefault) \
   E_CPONLY(kColorToolbarContentAreaSeparator) \
-  E_CPONLY(kColorToolbarContextualTasksButtonShadow) \
   E_CPONLY(kColorToolbarExtensionSeparatorDisabled) \
   E_CPONLY(kColorToolbarExtensionSeparatorEnabled) \
   E_CPONLY(kColorToolbarFeaturePromoHighlight) \
