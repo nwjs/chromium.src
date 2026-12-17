@@ -46,7 +46,8 @@ void OnWindowClosing() {
 
 #if !BUILDFLAG(IS_LINUX)
 // The URL to be used to re-install Chrome when auto-update failed for too long.
-const char* kUpdateBrowserRedirectUrl = "https://www.google.com/chrome";
+[[maybe_unused]] const char* kUpdateBrowserRedirectUrl =
+    "https://www.google.com/chrome";
 
 void OnDialogAccepted(content::PageNavigator* navigator,
                       bool auto_update_enabled,
