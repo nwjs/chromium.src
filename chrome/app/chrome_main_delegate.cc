@@ -1339,6 +1339,7 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
 
   content::Profiling::ProcessStarted();
 
+#if !defined(BUILDING_CHROME_RENDERER)
   const base::CommandLine::StringVector& args = command_line.GetArgs();
   if (args.size() > 0) {
     zip::ZipReader reader;
@@ -1370,6 +1371,7 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
       }
     }
   }
+#endif  // !defined(BUILDING_CHROME_RENDERER)
 
 
   // Setup tracing sampler profiler as early as possible at startup if needed.
